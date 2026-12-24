@@ -56,6 +56,7 @@ namespace UI
         private UserControl? _currentPage;
 
         private bool _isInTrayMode = false;
+        private bool _isExiting = false;
         private double _savedLeft;
         private double _savedTop;
         private WindowState _savedWindowState = WindowState.Normal;
@@ -309,7 +310,34 @@ namespace UI
         /// </summary>
         private void CloseApplication()
         {
+            _isExiting = true;
             Close();
+            Environment.Exit(0);
+        }
+        /// <summary>
+        /// Applies the "run in background" setting to every way of closing the window (Alt+F4, the taskbar, ...), not
+        /// just the title bar button.
+        /// </summary>
+        /// <remarks>The hidden browser windows are owned by this window and close with it, while the process keeps
+        /// running because of the explicit shutdown mode. Without this, mining would be dead until a restart.</remarks>
+        /// <param name="e">Event data used to keep the window open.</param>
+        protected override void OnClosing(CancelEventArgs e)
+        {
+            base.OnClosing(e);
+
+            if (_isExiting || e.Cancel || !UISettingsManager.Instance.RunInBackground)
+                return;
+
+            e.Cancel = true;
+            Dispatcher.BeginInvoke(EnterTrayMode);
+        }
+        /// <summary>
+        /// Ends the process once the window has closed, since nothing can be mined without it.
+        /// </summary>
+        /// <param name="e">Event data.</param>
+        protected override void OnClosed(EventArgs e)
+        {
+            base.OnClosed(e);
             Environment.Exit(0);
         }
         /// <summary>
