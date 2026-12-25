@@ -422,7 +422,8 @@ namespace Core.Services
                     // Some groups need something first (Pokemon Evolutions: the earlier badge, equipped); without it Twitch
                     // counts no watch time for them.
                     AppLogger.Info("RewardGroup", $"RULES '{campaign["name"]}' group={groupId} self={group["self"]?.ToJsonString() ?? "null"} track={group["track"]?.ToJsonString() ?? "null"} lane={group["lane"]?.ToJsonString() ?? "null"} criteria={group["progressCriteria"]?.ToJsonString() ?? "null"}");
-                    if ((group["self"] as JsonObject)?["hasPreconditionsMet"]?.GetValue<bool>() == false)
+                    if (group["self"] is JsonObject self &&
+                        !CanEarnByWatching(self, group["progressCriteria"]?["requirements"]?["minutesWatched"]?.GetValue<int>() ?? 0))
                         _lockedGroupIds.Add(groupId);
 
                     int times = group["progressCriteria"]?["repeatableConfig"]?["repeatableTimes"]?.GetValue<int>() ?? 0;
@@ -452,6 +453,23 @@ namespace Core.Services
             AppLogger.Debug("TwitchDrops", $"Learned repeat rules for {_repeatTimesByGroupId.Count} and pool rewards for {_poolRewardsByGroupId.Count} reward group(s).");
         }
 
+        /// <summary>
+        /// Whether watching can earn a reward group for this account, going by the state Twitch reports for it: its
+        /// preconditions have to be met, and it must not have counted far past the goal without granting anything. The
+        /// Pokémon Holiday Collection's paid badges do the latter: Twitch lists them as 20 minutes of watch time only.
+        /// </summary>
+        private static bool CanEarnByWatching(JsonObject self, int requiredMinutes)
+        {
+            if (self["hasPreconditionsMet"]?.GetValue<bool>() == false)
+                return false;
+
+            // A normal group stops counting at its goal, so twice the goal leaves room for a grant that is a little late.
+            return requiredMinutes <= 0
+                || self["status"]?.GetValue<string>() == "CLAIMED"
+                || (self["grantCount"]?.GetValue<int>() ?? 0) > 0
+                || (self["currentMinutesWatched"]?.GetValue<int>() ?? 0) < requiredMinutes * 2;
+        }
+
         private static DropsCampaign? ParseRewardCampaign(JsonObject campaign, JsonObject? progress, IReadOnlyDictionary<string, int> learnedRepeatTimes, IReadOnlyDictionary<string, List<PoolReward>> learnedPools, IReadOnlySet<string> lockedGroupIds)
         {
             string id = campaign["id"]?.GetValue<string>() ?? "";
@@ -476,6 +494,11 @@ namespace Core.Services
                     || (r["turboSubsGoal"]?.GetValue<int>() ?? 0) > 0
                     || (r["eventTriggerGoal"]?.GetValue<int>() ?? 0) > 0));
 
+            // Twitch words and structures these campaigns differently each time; the log has to show what this one looked like.
+            AppLogger.Info("TwitchDrops", $"Reward campaign '{name}' ({id}) ends={endsAt:u} summary={summary?.ReplaceLineEndings(" / ") ?? "none"} groups=[" +
+                string.Join("; ", (campaign["rewardGroups"]?.AsArray() ?? []).OfType<JsonObject>().Select(g =>
+                    $"{g["id"]} requires={g["unlockRequirements"]?.ToJsonString() ?? "null"} rewards={string.Join("/", (g["rewards"]?.AsArray() ?? []).Select(r => r?["name"]))}")) + "]");
+
             List<DropsReward> rewards = [];
             foreach (JsonObject group in (campaign["rewardGroups"]?.AsArray() ?? []).OfType<JsonObject>())
             {
@@ -492,9 +515,9 @@ namespace Core.Services
                 string groupId = group["id"]?.GetValue<string>() ?? "";
                 progressGroups.TryGetValue(groupId, out JsonObject? progressGroup);
                 JsonObject? self = progressGroup?["self"]?.AsObject();
-                if ((self?["hasPreconditionsMet"]?.GetValue<bool>() ?? !lockedGroupIds.Contains(groupId)) == false)
+                if (self != null ? !CanEarnByWatching(self, minutes) : lockedGroupIds.Contains(groupId))
                 {
-                    AppLogger.Info("TwitchDrops", $"Reward campaign '{name}': group {groupId} needs something this account does not have yet; not listed.");
+                    AppLogger.Info("TwitchDrops", $"Reward campaign '{name}': group {groupId} needs more than watching (a purchase, or another badge first); not listed.");
                     continue;
                 }
 
@@ -507,7 +530,7 @@ namespace Core.Services
                 // subs, it can never be reached by watching, whatever minutes Twitch lists for it.
                 if (hasUnwatchableGroup && RewardCampaignCategories.IsUnlockedByOtherRewards(summary, rewardName))
                 {
-                    AppLogger.Debug("TwitchDrops", $"Reward campaign '{name}': '{rewardName}' is unlocked by other rewards, not by watching; not tracked.");
+                    AppLogger.Info("TwitchDrops", $"Reward campaign '{name}': '{rewardName}' is unlocked by other rewards, not by watching; not tracked.");
                     continue;
                 }
 
@@ -565,10 +588,8 @@ namespace Core.Services
             string brand = campaign["brand"]?.GetValue<string>() ?? "";
             IReadOnlyList<string> categories = RewardCampaignCategories.Parse(summary);
 
-            // Twitch words these summaries differently per campaign, so the log shows what was made of this one.
-            AppLogger.Info("TwitchDrops", $"Reward campaign '{name}' ({id}) ends={endsAt:u} game={game?["displayName"]?.GetValue<string>() ?? "none"} categories=[{string.Join(", ", categories)}] " +
-                $"rewards=[{string.Join("; ", rewards.Select(r => $"{r.Name} {r.ProgressMinutes}/{r.RequiredMinutes}{(r.IsClaimed ? " done" : r.IsWaiting ? $" waiting until {r.AvailableAt?.ToLocalTime():ddd HH:mm}" : string.Empty)}"))}]" +
-                (categories.Count == 0 ? $" summary={summary?.ReplaceLineEndings(" / ")}" : string.Empty));
+            AppLogger.Info("TwitchDrops", $"Listed reward campaign '{name}' ({id}) game={game?["displayName"]?.GetValue<string>() ?? "none"} categories=[{string.Join(", ", categories)}] " +
+                $"rewards=[{string.Join("; ", rewards.Select(r => $"{r.Name} {r.ProgressMinutes}/{r.RequiredMinutes}{(r.IsClaimed ? " done" : r.IsWaiting ? $" waiting until {r.AvailableAt?.ToLocalTime():ddd HH:mm}" : string.Empty)}"))}]");
 
             return new DropsCampaign(
                 Id: id,
