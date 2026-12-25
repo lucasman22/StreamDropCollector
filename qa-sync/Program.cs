@@ -1,0 +1,244 @@
+using System.IO;
+using System.Reflection;
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Threading;
+using Core.Enums;
+using Core.Interfaces;
+using Core.Managers;
+using Core.Mining;
+using Core.Models;
+using Core.Services;
+using Core.Stores;
+
+public class Fake : DispatchProxy
+{
+    public Func<string, object?[]?, object?>? On;
+    public List<string> Calls = [];
+
+    protected override object? Invoke(MethodInfo? m, object?[]? a)
+    {
+        lock (Calls) Calls.Add(m!.Name + ":" + string.Join(",", (a ?? []).Where(x => x is string)));
+        object? given = On?.Invoke(m.Name, a);
+        Type t = m.ReturnType;
+        if (t == typeof(void)) return null;
+        if (t == typeof(Task)) return Task.CompletedTask;
+        if (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(Task<>))
+        {
+            Type inner = t.GetGenericArguments()[0];
+            object? value = given ?? (inner.IsValueType ? Activator.CreateInstance(inner) : null);
+            return typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(inner).Invoke(null, [value]);
+        }
+        return given ?? (t.IsValueType ? Activator.CreateInstance(t) : t == typeof(string) ? "" : null);
+    }
+}
+
+static class Program
+{
+    const BindingFlags F = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic;
+    static object? Call(object o, string name, params object[] args) => o.GetType().GetMethod(name, F)!.Invoke(o, args);
+    static T Get<T>(object o, string name) => (T)o.GetType().GetField(name, F)!.GetValue(o)!;
+    static void Set(object o, string name, object? value) => o.GetType().GetField(name, F)!.SetValue(o, value);
+    static int _failed;
+
+    static void Check(string name, object? got, object? want)
+    {
+        bool ok = Equals(got, want);
+        if (!ok) _failed++;
+        Console.WriteLine($"{(ok ? "PASS" : "FAIL")} {name}: {got ?? "(null)"}{(ok ? "" : $" (want {want ?? "(null)"})")}");
+    }
+
+    static DropsCampaign Campaign(string id, DateTimeOffset? ends = null, int progress = 0, bool reward = false, bool repeating = false) =>
+        new(id, id, id, "1", id, null, DateTimeOffset.Now.AddDays(-1), ends ?? DateTimeOffset.Now.AddDays(60),
+            [new DropsReward("r-" + id, "reward", null, 60, progress, IsRepeating: repeating)], Platform.Twitch, [], false, IsRewardCampaign: reward);
+
+    static (T Proxy, Fake Fake) Make<T>() where T : class
+    {
+        T proxy = DispatchProxy.Create<T, Fake>();
+        return (proxy, (Fake)(object)proxy);
+    }
+
+    static string Ids(DropsInventoryManager m) => string.Join(",", m.ActiveCampaigns.Select(c => c.Id).Order());
+
+    static JsonObject Dashboard(string[]? drops, string[]? rewards, string status = "ACTIVE", bool linked = true)
+    {
+        JsonArray List(string[] ids) => [.. ids.Select(i => (JsonNode)new JsonObject
+        {
+            ["id"] = i, ["name"] = i, ["status"] = status, ["accountLinkURL"] = "https://game.example",
+            ["self"] = new JsonObject { ["isAccountConnected"] = linked }
+        })];
+        return new JsonObject { ["data"] = new JsonObject
+        {
+            ["currentUser"] = new JsonObject { ["dropCampaigns"] = drops == null ? null : List(drops) },
+            ["rewardCampaignsAvailableToUser"] = rewards == null ? null : List(rewards)
+        } };
+    }
+
+    static async Task Expiry()
+    {
+        DropsInventoryManager m = new(new AccountModel { Id = "qa-expiry", Platform = Platform.Twitch });
+        List<string> statuses = [];
+        m.MinerStatusChanged += s => { lock (statuses) statuses.Add(s); };
+        (IGqlService gql, Fake g) = Make<IGqlService>();
+        g.On = (n, _) => n == "ClaimDropAsync" ? true : null;
+
+        m.UpdateCampaigns([Campaign("ending", DateTimeOffset.Now.AddSeconds(4)), Campaign("staying"), Campaign("already", DateTimeOffset.Now.AddSeconds(-1))], gql, startMining: false);
+        Check("ended campaign is not listed on load", Ids(m), "ending,staying");
+        ActiveCampaignSelectionContext sel = Get<ActiveCampaignSelectionContext>(m, "_selection");
+        sel.CurrentTwitchCampaign = m.ActiveCampaigns.First(c => c.Id == "ending");
+        await Task.Delay(8000);
+        Check("campaign disappears when it ends", Ids(m), "staying");
+        Check("mining is re-evaluated because it was the mined one", statuses.Contains("Evaluating"), true);
+        Check("the ended campaign is no longer selected", sel.CurrentTwitchCampaign?.Id, null);
+        await (Task)Call(m, "ApplyAccountSettingsChangeAsync")!;
+        Check("a settings change does not bring it back", Ids(m), "staying");
+
+        lock (statuses) statuses.Clear();
+        m.UpdateCampaigns([Campaign("ending2", DateTimeOffset.Now.AddSeconds(3)), Campaign("staying")], gql, startMining: false);
+        sel.CurrentTwitchCampaign = m.ActiveCampaigns.First(c => c.Id == "staying");
+        await Task.Delay(6000);
+        Check("a campaign that is not mined also disappears", Ids(m), "staying");
+        Check("and the running stream is left alone", statuses.Count, 0);
+
+        sel.CurrentTwitchCampaign = null;
+        m.UpdateCampaigns([Campaign("ready", DateTimeOffset.Now.AddSeconds(3), 60), Campaign("staying")], gql, startMining: false);
+        await Task.Delay(8000);
+        Check("ended campaign with an earned drop disappears", Ids(m), "staying");
+        Check("its earned drop is still claimed, once", g.Calls.Count(c => c.StartsWith("ClaimDropAsync:ready,r-ready")), 1);
+
+        m.UpdateCampaigns([Campaign("only", DateTimeOffset.Now.AddSeconds(2))], gql, startMining: false);
+        sel.CurrentTwitchCampaign = m.ActiveCampaigns.First();
+        await Task.Delay(6000);
+        Check("the last campaign can disappear too", Ids(m), "");
+        Check("then the miner is idle", statuses.LastOrDefault(), "Idle");
+        m.Dispose();
+    }
+
+    static async Task Unlisted()
+    {
+        DropsInventoryManager m = new(new AccountModel { Id = "qa-unlisted", Platform = Platform.Twitch });
+        (IGqlService gql, Fake g) = Make<IGqlService>();
+        JsonObject? answer = null;
+        g.On = (n, _) => n == "QueryListedCampaignsAsync" ? answer : null;
+        m.UpdateCampaigns([Campaign("a"), Campaign("b"), Campaign("r", reward: true)], gql, startMining: false);
+        Set(m, "_twitchHost", Make<IWebViewHost>().Proxy);
+        Set(m, "_isAuthenticated", true);
+        async Task Ask(JsonObject? a) { answer = a; await (Task)Call(m, "RemoveUnlistedTwitchCampaignsAsync")!; }
+
+        await Ask(null); await Ask(null);
+        Check("no answer removes nothing", Ids(m), "a,b,r");
+        await Ask(Dashboard(null, null)); await Ask(Dashboard(null, null));
+        Check("an answer without the lists removes nothing", Ids(m), "a,b,r");
+        await Ask(Dashboard(["a"], ["r"]));
+        Check("one miss removes nothing", Ids(m), "a,b,r");
+        await Ask(Dashboard(["a", "b"], ["r"])); await Ask(Dashboard(["a"], ["r"]));
+        Check("two misses not in a row remove nothing", Ids(m), "a,b,r");
+        await Ask(Dashboard(["a"], ["r"]));
+        Check("two misses in a row remove it", Ids(m), "a,r");
+        await Ask(Dashboard(["a"], null)); await Ask(Dashboard(["a"], []));
+        Check("reward list unanswered, then one miss: kept", Ids(m), "a,r");
+        await Ask(Dashboard(["a"], []));
+        Check("reward campaign Twitch dropped is removed", Ids(m), "a");
+        await Ask(Dashboard(["a"], [], linked: false)); await Ask(Dashboard(["a"], [], linked: false));
+        Check("game account unlinked: removed", Ids(m), "");
+        m.UpdateCampaigns([Campaign("a")], gql, startMining: false);
+        await Ask(Dashboard(["a"], [], "EXPIRED")); await Ask(Dashboard(["a"], [], "EXPIRED"));
+        Check("listed but expired: removed", Ids(m), "");
+        m.Dispose();
+    }
+
+    static async Task Finished()
+    {
+        AccountModel account = new() { Id = "qa-finished-" + Guid.NewGuid().ToString("N"), Platform = Platform.Twitch };
+        DropsCampaign pets = Campaign("pets", progress: 60, reward: true), days = Campaign("days", progress: 60, reward: true, repeating: true), never = Campaign("never", progress: 60, reward: true);
+        (IGqlService gql, Fake g) = Make<IGqlService>();
+        g.On = (n, _) => n == "QueryRewardCampaignProgressAsync"
+            ? JsonNode.Parse("""{"data":{"currentUser":{"inventory":{"viewerRewardDropCampaignsInProgress":[]}}}}""")
+            : null;
+
+        DropsInventoryManager m = new(account);
+        RewardCampaignCompletion seen = Get<RewardCampaignCompletion>(m, "_rewardCampaignCompletion");
+        seen.NoteReport(pets, [pets.Rewards[0] with { ProgressMinutes = 58 }]);
+        seen.NoteReport(days, [days.Rewards[0] with { ProgressMinutes = 58 }]);
+        m.UpdateCampaigns([pets, days, never], gql, startMining: false);
+        await m.StartMiningStreams(true);
+        bool Claimed(DropsInventoryManager x, string id) => x.ActiveCampaigns.First(c => c.Id == id).AllRewardsClaimed;
+        Check("complete, then gone from Twitch's list: finished", Claimed(m, "pets"), true);
+        Check("needs several days: not finished after one", Claimed(m, "days"), false);
+        Check("never tracked by Twitch: not finished", Claimed(m, "never"), false);
+        m.Dispose();
+
+        DropsCampaign Fresh(string id) => Campaign(id, reward: true);
+        // A new store reading the same file is what a restarted app has.
+        FinishedRewardsStore reread = new(Path.Combine(Environment.ExpandEnvironmentVariables("%APPDATA%"), "Stream Drop Collector", "FinishedRewards.json"));
+        RewardCampaignCompletion restarted = new(account.Id, reread);
+        Check("after a restart it is still finished", restarted.Restore(Fresh("pets")).AllRewardsClaimed, true);
+        Check("so it is not mined again", restarted.Restore(Fresh("pets")).HasProgressToMake(true), false);
+        Check("other account: not finished", new RewardCampaignCompletion("other", reread).Restore(Fresh("pets")).AllRewardsClaimed, false);
+        Check("never tracked one is still mined", restarted.Restore(Fresh("never")).HasProgressToMake(true), true);
+        DropsCampaign counting = Fresh("pets") with { Rewards = [Fresh("pets").Rewards[0] with { ProgressMinutes = 5 }] };
+        Check("Twitch counts it again: mined again", restarted.Restore(counting).HasProgressToMake(true), true);
+        RewardCampaignCompletion half = new("half", reread);
+        half.NoteReport(pets, [pets.Rewards[0] with { ProgressMinutes = 30 }]);
+        Check("gone at half way: not finished", half.NoteAbsent(pets), false);
+    }
+
+    static async Task Provider()
+    {
+        IWebViewHost host = Make<IWebViewHost>().Proxy;
+        (IGqlService gql, Fake g) = Make<IGqlService>();
+        g.On = (n, _) => n == "QueryFullDropsDashboardAsync" ? throw new InvalidOperationException("qa") : null;
+        bool threw = false;
+        try { await new TwitchDropsProvider(gql).GetActiveCampaignsAsync(host); } catch (Exception) { threw = true; }
+        Check("a failed load is an error, not an empty list", threw, true);
+
+        JsonObject Group(string id, bool met) => new()
+        {
+            ["id"] = id, ["unlockRequirements"] = new JsonObject { ["minuteWatchedGoal"] = 20 },
+            ["rewards"] = new JsonArray(new JsonObject { ["name"] = id }), ["self"] = new JsonObject { ["hasPreconditionsMet"] = met }
+        };
+        JsonObject Reward(string id, params JsonNode[] groups) => new()
+        {
+            ["id"] = id, ["name"] = id, ["startsAt"] = "2026-01-01T00:00:00Z", ["endsAt"] = "2030-01-01T00:00:00Z", ["rewardGroups"] = new JsonArray(groups)
+        };
+        JsonObject inventory = JsonNode.Parse("""{"data":{"currentUser":{"inventory":{}}}}""")!.AsObject();
+        g.On = (n, _) => n switch
+        {
+            "QueryFullDropsDashboardAsync" => new JsonArray(inventory.DeepClone(), new JsonObject { ["data"] = new JsonObject
+            {
+                ["currentUser"] = new JsonObject { ["id"] = "1", ["dropCampaigns"] = new JsonArray() },
+                ["rewardCampaignsAvailableToUser"] = new JsonArray(Reward("locked", Group("g1", false)), Reward("open", Group("g2", true)), Reward("mixed", Group("g3", false), Group("g4", true)))
+            } }),
+            "QueryRewardCampaignRulesAsync" => new JsonObject
+            {
+                ["locked"] = Reward("locked", Group("g1", false)), ["open"] = Reward("open", Group("g2", true)), ["mixed"] = Reward("mixed", Group("g3", false), Group("g4", true))
+            },
+            _ => null
+        };
+        IReadOnlyList<DropsCampaign> list = await new TwitchDropsProvider(gql).GetActiveCampaignsAsync(host);
+        Check("campaign whose precondition is not met is not listed", string.Join(",", list.Select(c => $"{c.Id}:{c.Rewards.Count}")), "open:1,mixed:1");
+    }
+
+    [STAThread]
+    static void Main()
+    {
+        if (!Environment.ExpandEnvironmentVariables("%APPDATA%").Contains("StreamDropsWork"))
+        {
+            Console.WriteLine("Refusing to run: APPDATA is not a test folder.");
+            return;
+        }
+
+        _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        Dispatcher.CurrentDispatcher.InvokeAsync(async () =>
+        {
+            foreach (Func<Task> test in new Func<Task>[] { Expiry, Unlisted, Finished, Provider })
+            {
+                try { await test(); }
+                catch (Exception ex) { _failed++; Console.WriteLine($"FAIL {test.Method.Name} exception: {ex}"); }
+            }
+            Console.WriteLine($"failed={_failed}");
+            Environment.Exit(_failed);
+        });
+        Dispatcher.Run();
+    }
+}
