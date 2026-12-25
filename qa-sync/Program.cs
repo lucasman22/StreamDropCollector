@@ -255,6 +255,29 @@ static class Program
         };
         IReadOnlyList<DropsCampaign> list = await new TwitchDropsProvider(gql).GetActiveCampaignsAsync(host);
         Check("campaign whose precondition is not met is not listed", string.Join(",", list.Select(c => $"{c.Id}:{c.Rewards.Count}")), "open:1,mixed:1");
+
+        JsonObject Counted(string id, int minutes, int grants) => new()
+        {
+            ["id"] = id, ["unlockRequirements"] = new JsonObject { ["minuteWatchedGoal"] = 20 }, ["rewards"] = new JsonArray(new JsonObject { ["name"] = id }),
+            ["progressCriteria"] = new JsonObject { ["requirements"] = new JsonObject { ["minutesWatched"] = 20 } },
+            ["self"] = new JsonObject { ["hasPreconditionsMet"] = true, ["status"] = "IN_PROGRESS", ["currentMinutesWatched"] = minutes, ["grantCount"] = grants }
+        };
+        JsonObject holiday = Reward("holiday", Counted("paid", 453, 0), Counted("free", 20, 1), Counted("started", 19, 0), Counted("late", 25, 0));
+        holiday["summary"] = "Go to a participating live channel in the following Categories: Just Chatting, Art, Pok\u00e9mon GO";
+        g.On = (n, _) => n switch
+        {
+            "QueryFullDropsDashboardAsync" => new JsonArray(inventory.DeepClone(), new JsonObject { ["data"] = new JsonObject
+            {
+                ["currentUser"] = new JsonObject { ["id"] = "1", ["dropCampaigns"] = new JsonArray() },
+                ["rewardCampaignsAvailableToUser"] = new JsonArray(holiday.DeepClone())
+            } }),
+            "QueryRewardCampaignRulesAsync" => new JsonObject { ["holiday"] = holiday.DeepClone() },
+            _ => null
+        };
+        list = await new TwitchDropsProvider(gql).GetActiveCampaignsAsync(host);
+        Check("counted far past the goal without a grant: left out", string.Join(",", list.SelectMany(c => c.Rewards).Select(r => r.Id)), "free,started,late");
+        Check("categories read from the other wording", string.Join("|", list[0].ParticipatingCategories ?? []), "Just Chatting|Art|Pok\u00e9mon GO");
+        Check("so it can be mined", list[0].HasProgressToMake(true), true);
     }
 
     [STAThread]
