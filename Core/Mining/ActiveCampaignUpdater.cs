@@ -14,6 +14,11 @@ namespace Core.Mining
     public sealed class ActiveCampaignUpdater
     {
         /// <summary>
+        /// Optional: returns the warning to show on a campaign Twitch keeps crediting no watch time for.
+        /// </summary>
+        public Func<DropsCampaign, string?>? GetUntrackedWarning { get; init; }
+
+        /// <summary>
         /// Applies minute progress to a campaign in the active inventory.
         /// </summary>
         /// <param name="activeCampaigns">Observable inventory collection to mutate on the UI thread.</param>
@@ -187,6 +192,7 @@ namespace Core.Mining
                     updatedCampaigns.Add(campaign with
                     {
                         IsCurrentCampaign = isCurrentCampaign,
+                        UntrackedWarning = GetUntrackedWarning?.Invoke(campaign),
                         Rewards = updatedRewards
                     });
                 }

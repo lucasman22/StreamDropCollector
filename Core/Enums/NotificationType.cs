@@ -30,6 +30,10 @@ namespace Core.Enums
         /// </summary>
         AppUpdated,
         /// <summary>
+        /// Twitch keeps crediting no watch time for a campaign, so it is skipped for a while. Local only, never sent to the webhook.
+        /// </summary>
+        CampaignNotTracked,
+        /// <summary>
         /// The application was minimized to the system tray. Local only, never sent to the webhook.
         /// </summary>
         MinimizedToTray

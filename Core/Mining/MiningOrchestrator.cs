@@ -17,6 +17,9 @@ namespace Core.Mining
         /// <summary>How soon to re-check for a live campaign streamer while level farming only as a fallback.</summary>
         private static readonly TimeSpan KickCampaignRecheckWhileFarming = TimeSpan.FromMinutes(5);
 
+        /// <summary>How soon to look for another Twitch campaign while the only watchable ones are stopped as untracked.</summary>
+        private static readonly TimeSpan TwitchRecheckWhileStopped = TimeSpan.FromMinutes(15);
+
         /// <summary>
         /// Runs one mining evaluation cycle against the provided campaign snapshot.
         /// </summary>
@@ -44,6 +47,7 @@ namespace Core.Mining
         /// <param name="onTwitchCampaignUntracked">Reports a Twitch campaign whose locally counted minutes Twitch never credited.</param>
         /// <param name="applyTwitchServerProgress">Applies Twitch's own reward progress to a campaign whose local counter ran ahead.</param>
         /// <param name="isCoolingDown">Whether a campaign is temporarily deprioritised because Twitch is not crediting it.</param>
+        /// <param name="isStopped">Whether a campaign went uncredited so many times in a row that it is not watched for now.</param>
         /// <param name="getCurrentCampaigns">Returns the active inventory as it stands now.</param>
         /// <param name="cancellationToken">Cancellation token for the mining cycle.</param>
         /// <returns>Selection results, miner status, and the next scheduled re-evaluation time.</returns>
@@ -72,6 +76,7 @@ namespace Core.Mining
             Action<string> onTwitchCampaignUntracked,
             Action<string, IReadOnlyList<DropsReward>> applyTwitchServerProgress,
             Func<DropsCampaign, bool> isCoolingDown,
+            Func<DropsCampaign, bool> isStopped,
             Func<IReadOnlyList<DropsCampaign>> getCurrentCampaigns,
             CancellationToken cancellationToken)
         {
@@ -156,6 +161,15 @@ namespace Core.Mining
             List<DropsCampaign> twitchCampaigns = campaignSnapshot
                 .Where(c => c.Platform == Platform.Twitch && c.HasProgressToMake(autoClaimRewards))
                 .ToList();
+
+            // Campaigns Twitch failed to credit several times in a row are not watched at all until their cooldown ends, even
+            // when that leaves nothing to mine.
+            List<DropsCampaign> twitchStopped = [.. twitchCampaigns.Where(isStopped)];
+            if (twitchStopped.Count > 0)
+            {
+                AppLogger.Info("Miner", $"Skipping {twitchStopped.Count} Twitch campaign(s) that repeatedly had no tracked progress: {string.Join(", ", twitchStopped.Select(c => $"'{c.Name}'"))}.");
+                twitchCampaigns = [.. twitchCampaigns.Except(twitchStopped)];
+            }
 
             // Campaigns Twitch is not crediting step aside for ones that do earn. They are only deprioritised, never
             // banned: with nothing else to watch they are mined anyway, in case Twitch was merely slow to report.
@@ -281,6 +295,10 @@ namespace Core.Mining
             // would otherwise go unnoticed until the next scheduled check.
             if (farmingWhileKickCampaignsPending)
                 nextCheckAt = MiningBaselineInitializer.Earliest(nextCheckAt, DateTime.Now.Add(KickCampaignRecheckWhileFarming));
+
+            // Nothing is being watched on Twitch, so nothing else would notice a streamer of another campaign going live.
+            if (twitchResult == null && twitchStopped.Count > 0)
+                nextCheckAt = MiningBaselineInitializer.Earliest(nextCheckAt, DateTime.Now.Add(TwitchRecheckWhileStopped));
 
             if (twitchResult == null && kickResult == null)
                 AppLogger.Warn("Miner", "No stream selected after evaluation cycle; status may oscillate with health checks.");
