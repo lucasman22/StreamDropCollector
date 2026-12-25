@@ -79,6 +79,21 @@
                            ToolTip="Kick reports no linked game account for this campaign, so it isn't mined and rewards can't be claimed until you link one."
                            Visibility="{Binding NeedsAccountLink, Converter={StaticResource BooleanToVisibilityConverter}}"/>
 
+                <TextBlock Text="{Binding UntrackedWarning}"
+                           Margin="0,10,0,0"
+                           Foreground="#FFB347"
+                           TextWrapping="Wrap">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding UntrackedWarning}" Value="{x:Null}">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+
                 <TextBlock x:Name="NoLiveStreamerText"
                            Text="No eligible streamer is live right now, so this campaign can't be mined yet."
                            Margin="0,10,0,0"

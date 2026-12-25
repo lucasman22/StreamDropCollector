@@ -127,6 +127,8 @@ namespace Core.Models
     /// campaign's summary; <see langword="null"/> or empty when none are named. Only used for reward campaigns.</param>
     /// <param name="CategoryHint">A search term for the category of a reward campaign whose summary names it only in prose
     /// (for example "GTAVI"); resolved to a real category through Twitch search. Only used when no category list is given.</param>
+    /// <param name="UntrackedWarning">The warning shown while the campaign is skipped because Twitch keeps crediting no watch
+    /// time for it; <see langword="null"/> otherwise.</param>
     public record DropsCampaign(
         string Id,
         string Name,
@@ -144,7 +146,8 @@ namespace Core.Models
         bool NeedsAccountLink = false,
         bool IsRewardCampaign = false,
         IReadOnlyList<string>? ParticipatingCategories = null,
-        string? CategoryHint = null)
+        string? CategoryHint = null,
+        string? UntrackedWarning = null)
     {
         /// <summary>
         /// Gets a value indicating whether the campaign's game can be added to or removed from the game filter,

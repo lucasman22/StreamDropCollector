@@ -330,7 +330,7 @@ namespace Core.Managers
         private IGqlService? _twitchGqlService;
 
         private readonly ActiveCampaignSelectionContext _selection = new();
-        private readonly ActiveCampaignUpdater _campaignUpdater = new();
+        private readonly ActiveCampaignUpdater _campaignUpdater;
         private readonly PlatformProgressState _twitchProgress = new();
         private readonly PlatformProgressState _kickProgress = new();
         private readonly PinnedCampaignStore _pinnedCampaignStore = PinnedCampaignStore.Shared;
@@ -376,6 +376,10 @@ namespace Core.Managers
         // Consecutive successful inventory checks (one every 2 minutes) that may find no record of the mined campaign
         // before it counts as untracked. Twitch normally lists a campaign within a minute or two of watching.
         private const int TwitchAbsentVerifyLimit = 8;
+
+        // Times in a row a campaign may turn out untracked before the user is warned and it is not watched at all until its
+        // cooldown ends. Below this it is still watched when no other campaign has a live streamer.
+        private const int TwitchUntrackedStopLimit = 3;
 
         private readonly SemaphoreSlim _startMiningLock = new(1, 1);
         private CancellationTokenSource? _startMiningCts;
@@ -445,6 +449,7 @@ namespace Core.Managers
         public DropsInventoryManager(AccountModel account)
         {
             Account = account;
+            _campaignUpdater = new ActiveCampaignUpdater { GetUntrackedWarning = GetUntrackedWarning };
 
             UISettingsManager.Instance.MiningPriorityModeChanged += OnMiningPriorityModeChanged;
             UISettingsManager.Instance.GameWhitelistChanged += OnGameWhitelistChanged;
@@ -1530,6 +1535,7 @@ namespace Core.Managers
                     MarkTwitchCampaignUntracked,
                     ApplyTwitchServerProgress,
                     IsTwitchCampaignCoolingDown,
+                    campaign => GetTwitchStoppedUntil(campaign) != null,
                     () => Application.Current.Dispatcher.Invoke(() => ActiveCampaigns.ToList()),
                     token).WaitAsync(token);
 
@@ -1993,6 +1999,31 @@ namespace Core.Managers
         }
 
         /// <summary>
+        /// Gets until when a Twitch campaign is not watched at all because it was untracked several times in a row, or
+        /// <see langword="null"/> when it may be watched.
+        /// </summary>
+        private DateTime? GetTwitchStoppedUntil(DropsCampaign campaign)
+        {
+            if (campaign.Platform != Platform.Twitch)
+                return null;
+
+            lock (_twitchUntracked)
+                return _twitchUntracked.TryGetValue(campaign.Id, out (DateTime Until, int Strikes) entry)
+                    && entry.Strikes >= TwitchUntrackedStopLimit && entry.Until > DateTime.Now
+                    ? entry.Until
+                    : null;
+        }
+
+        /// <summary>
+        /// Gets the warning shown on a campaign that is not watched for now, or <see langword="null"/> when there is none.
+        /// </summary>
+        private string? GetUntrackedWarning(DropsCampaign campaign) => GetTwitchStoppedUntil(campaign) is { } until
+            ? $"Twitch isn't counting watch time for this campaign, or it is already finished. Skipped until {FormatLocalTime(until)}."
+            : null;
+
+        private static string FormatLocalTime(DateTime time) => time.ToString(time.Date == DateTime.Now.Date ? "HH:mm" : "ddd HH:mm");
+
+        /// <summary>
         /// Forgets any untracked state for a campaign Twitch is (again) reporting progress for.
         /// </summary>
         private void ClearTwitchCampaignUntracked(string campaignId)
@@ -2028,11 +2059,11 @@ namespace Core.Managers
             _twitchAbsentVerifies = 0;
 
             // Already deprioritised and still being mined means it is the only thing left to watch; leave it running
-            // rather than restarting the stream every few minutes.
+            // rather than restarting the stream every few minutes, until it has gone uncredited too many times in a row.
             if (IsTwitchCampaignCoolingDown(campaign))
             {
                 MarkTwitchCampaignUntracked(campaign.Id);
-                return false;
+                return GetTwitchStoppedUntil(campaign) != null;
             }
 
             MarkTwitchCampaignUntracked(campaign.Id);
@@ -2066,6 +2097,9 @@ namespace Core.Managers
             if (existing == null)
                 return;
 
+            if (strikes >= TwitchUntrackedStopLimit)
+                WarnCampaignUntracked(existing, until, strikes);
+
             List<DropsReward> rewards = [.. existing.Rewards.Select(r => r.IsClaimed ? r : r with { ProgressMinutes = 0 })];
             DropsCampaign rolledBack = existing with { Rewards = rewards.AsReadOnly() };
             ReplaceTwitchCampaign(rolledBack);
@@ -2073,6 +2107,26 @@ namespace Core.Managers
             // Still being watched (nothing else to mine): restart the live counters from the corrected minutes.
             if (_selection.CurrentTwitchCampaign?.Id == campaignId)
                 _twitchProgress.ApplyBaseline(MiningBaselineInitializer.Create(rolledBack));
+        }
+
+        /// <summary>
+        /// Tells the user that a campaign is not watched for now because Twitch keeps crediting nothing for it.
+        /// </summary>
+        private static void WarnCampaignUntracked(DropsCampaign campaign, DateTime until, int strikes)
+        {
+            try
+            {
+                // Kept in the notification center until the campaign is tried again; the default expiry is one second.
+                NotificationManager.ShowNotification(
+                    "Campaign Not Tracked",
+                    $"Twitch counted no watch time for '{campaign.Name}' {strikes} times in a row. Skipping it until {FormatLocalTime(until)}.",
+                    NotificationType.CampaignNotTracked,
+                    timeoutSeconds: Math.Max(1, (until - DateTime.Now).TotalSeconds));
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("Miner", $"Could not show the untracked campaign notification: {ex.Message}");
+            }
         }
 
         /// <summary>
