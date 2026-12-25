@@ -228,6 +228,13 @@ static class Program
             return;
         }
 
+        // Loading a saved Settings.json applies its autostart value to the registry entry the installed app shares.
+        if (File.Exists(Path.Combine(Environment.ExpandEnvironmentVariables("%APPDATA%"), "Stream Drop Collector", "Settings.json")))
+        {
+            Console.WriteLine("Refusing to run: use a new, empty APPDATA folder for every run.");
+            return;
+        }
+
         _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         Dispatcher.CurrentDispatcher.InvokeAsync(async () =>
         {
