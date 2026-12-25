@@ -147,6 +147,44 @@ static class Program
         m.Dispose();
     }
 
+    static async Task Hidden()
+    {
+        DropsInventoryManager m = new(new AccountModel { Id = "qa-hidden", Platform = Platform.Twitch });
+        (IGqlService gql, Fake g) = Make<IGqlService>();
+        DropsCampaign[] load = [Campaign("bad", progress: 60), Campaign("good")];
+        m.UpdateCampaigns(load, gql, startMining: false);
+        DropsCampaign Bad() => m.ActiveCampaigns.First(c => c.Id == "bad");
+        Call(m, "MarkTwitchCampaignUntracked", "bad");
+        Call(m, "MarkTwitchCampaignUntracked", "bad");
+        Check("two misses: still listed", Ids(m), "bad,good");
+        Get<ActiveCampaignSelectionContext>(m, "_selection").CurrentTwitchCampaign = Bad();
+        for (int i = 1; i <= 7; i++) Call(m, "NoteTwitchCampaignAbsent", Bad());
+        Check("third miss asks for a switch", Call(m, "NoteTwitchCampaignAbsent", Bad()), true);
+        Check("third miss hides it", Ids(m), "good");
+        await m.StartMiningStreams(true);
+        Check("nothing is claimed for it", g.Calls.Any(c => c.StartsWith("ClaimDropAsync")), false);
+        Check("and it is no longer selected", Get<ActiveCampaignSelectionContext>(m, "_selection").CurrentTwitchCampaign?.Id, null);
+        m.UpdateCampaigns(load, gql, startMining: false);
+        Check("the hourly load keeps it hidden", Ids(m), "good");
+        var map = Get<Dictionary<string, (DateTime Until, int Strikes)>>(m, "_twitchUntracked");
+        Check("still counted as three misses", map["bad"].Strikes, 3);
+        map["bad"] = (DateTime.Now.AddMinutes(-1), 3);
+        m.UpdateCampaigns(load, gql, startMining: false);
+        Check("listed again after its cooldown", Ids(m), "bad,good");
+        Call(m, "MarkTwitchCampaignUntracked", "bad");
+        Check("one more miss hides it again", Ids(m), "good");
+        m.Dispose();
+
+        IWebViewHost host = Make<IWebViewHost>().Proxy;
+        List<DropsCampaign> only = [Campaign("offline")];
+        MiningOrchestratorResult idle = await new MiningOrchestrator().RunAsync(only, null, host, null,
+            c => Task.FromResult<DropsCampaign?>(c.FirstOrDefault()), _ => Task.FromResult(""), _ => Task.FromResult(""),
+            (_, _) => Task.FromResult(true), (_, _) => Task.FromResult(true), _ => Task.CompletedTask, _ => Task.CompletedTask, null, null,
+            LastMinedStreamersStore.Shared, (_, _) => { }, (_, _) => { }, (_, _) => false, () => { }, false, true, null, _ => { }, (_, _) => { },
+            _ => false, _ => false, () => only, CancellationToken.None);
+        Check("nobody live: looks again in 15 minutes", Math.Round((idle.NextCheckAt - DateTime.Now).TotalMinutes), 15d);
+    }
+
     static async Task Finished()
     {
         AccountModel account = new() { Id = "qa-finished-" + Guid.NewGuid().ToString("N"), Platform = Platform.Twitch };
@@ -238,7 +276,7 @@ static class Program
         _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         Dispatcher.CurrentDispatcher.InvokeAsync(async () =>
         {
-            foreach (Func<Task> test in new Func<Task>[] { Expiry, Unlisted, Finished, Provider })
+            foreach (Func<Task> test in new Func<Task>[] { Expiry, Unlisted, Hidden, Finished, Provider })
             {
                 try { await test(); }
                 catch (Exception ex) { _failed++; Console.WriteLine($"FAIL {test.Method.Name} exception: {ex}"); }
