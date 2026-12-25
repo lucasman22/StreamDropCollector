@@ -104,6 +104,10 @@ namespace Core.Managers
         /// Applies this account's game filter, or the global filter when the account has no override.
         /// </summary>
         private bool IsCampaignAllowed(DropsCampaign campaign) =>
+            // Twitch repeatedly counted nothing for it; it is listed again by the first load after its cooldown ends.
+            GetTwitchStoppedUntil(campaign) == null && IsAllowedByFilters(campaign);
+
+        private bool IsAllowedByFilters(DropsCampaign campaign) =>
             // Open reward campaigns are not games: a game filter says nothing about them (they have their own setting).
             campaign.IsRewardCampaign ||
             (EffectiveMineAnything || !campaign.HasEmote) &&
@@ -1656,9 +1660,10 @@ namespace Core.Managers
         /// </summary>
         /// <param name="shouldRemove">Picks the campaigns to remove.</param>
         /// <param name="reason">Why they are removed, for the log.</param>
+        /// <param name="claimReadyDrops">Whether drops that look earned get one more claim pass.</param>
         /// <returns><see langword="true"/> when mining must be re-evaluated: a removed campaign was being mined, or has an
         /// earned drop left to claim.</returns>
-        private bool RemoveCampaigns(Func<DropsCampaign, bool> shouldRemove, string reason)
+        private bool RemoveCampaigns(Func<DropsCampaign, bool> shouldRemove, string reason, bool claimReadyDrops = true)
         {
             List<DropsCampaign> removed = [.. ActiveCampaigns.Where(shouldRemove)];
             if (removed.Count == 0)
@@ -1675,7 +1680,7 @@ namespace Core.Managers
             lock (_campaignSnapshotSync)
                 _lastKnownCampaigns = [.. _lastKnownCampaigns.Where(c => !removedIds.Contains(c.Id))];
 
-            List<DropsCampaign> ready = EffectiveAutoClaim ? [.. removed.Where(c => c.HasReadyToClaimRewards())] : [];
+            List<DropsCampaign> ready = claimReadyDrops && EffectiveAutoClaim ? [.. removed.Where(c => c.HasReadyToClaimRewards())] : [];
             _endedWithReadyDrops.AddRange(ready);
 
             return ready.Count > 0
@@ -2237,7 +2242,11 @@ namespace Core.Managers
                 return;
 
             if (strikes >= TwitchUntrackedStopLimit)
+            {
                 WarnCampaignUntracked(existing, until, strikes);
+                Application.Current.Dispatcher.Invoke(() => RemoveCampaigns(c => c.Platform == Platform.Twitch && c.Id == campaignId, $"Twitch counts no watch time for it; hidden until {FormatLocalTime(until)}", claimReadyDrops: false));
+                return;
+            }
 
             List<DropsReward> rewards = [.. existing.Rewards.Select(r => r.IsClaimed ? r : r with { ProgressMinutes = 0 })];
             DropsCampaign rolledBack = existing with { Rewards = rewards.AsReadOnly() };
@@ -2258,7 +2267,7 @@ namespace Core.Managers
                 // Kept in the notification center until the campaign is tried again; the default expiry is one second.
                 NotificationManager.ShowNotification(
                     "Campaign Not Tracked",
-                    $"Twitch counted no watch time for '{campaign.Name}' {strikes} times in a row. Skipping it until {FormatLocalTime(until)}.",
+                    $"Twitch counted no watch time for '{campaign.Name}' {strikes} times in a row. Hiding it until {FormatLocalTime(until)}.",
                     NotificationType.CampaignNotTracked,
                     timeoutSeconds: Math.Max(1, (until - DateTime.Now).TotalSeconds));
             }
