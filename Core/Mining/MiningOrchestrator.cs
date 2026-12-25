@@ -23,8 +23,8 @@ namespace Core.Mining
         /// <summary>How soon to re-check for a live campaign streamer while level farming only as a fallback.</summary>
         private static readonly TimeSpan KickCampaignRecheckWhileFarming = TimeSpan.FromMinutes(5);
 
-        /// <summary>How soon to look for another Twitch campaign while the only watchable ones are stopped as untracked.</summary>
-        private static readonly TimeSpan TwitchRecheckWhileStopped = TimeSpan.FromMinutes(15);
+        /// <summary>How soon to look for another Twitch campaign while none has a live streamer.</summary>
+        private static readonly TimeSpan TwitchRecheckWhileIdle = TimeSpan.FromMinutes(15);
 
         /// <summary>
         /// Runs one mining evaluation cycle against the provided campaign snapshot.
@@ -303,8 +303,8 @@ namespace Core.Mining
                 nextCheckAt = MiningBaselineInitializer.Earliest(nextCheckAt, DateTime.Now.Add(KickCampaignRecheckWhileFarming));
 
             // Nothing is being watched on Twitch, so nothing else would notice a streamer of another campaign going live.
-            if (twitchResult == null && twitchStopped.Count > 0)
-                nextCheckAt = MiningBaselineInitializer.Earliest(nextCheckAt, DateTime.Now.Add(TwitchRecheckWhileStopped));
+            if (twitchResult == null && twitchWebView != null && (twitchCampaigns.Count > 0 || twitchStopped.Count > 0))
+                nextCheckAt = MiningBaselineInitializer.Earliest(nextCheckAt, DateTime.Now.Add(TwitchRecheckWhileIdle));
 
             if (twitchResult == null && kickResult == null)
                 AppLogger.Warn("Miner", "No stream selected after evaluation cycle; status may oscillate with health checks.");
