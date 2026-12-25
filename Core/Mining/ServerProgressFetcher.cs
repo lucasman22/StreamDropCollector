@@ -259,7 +259,8 @@ namespace Core.Mining
                         rewards.Add(localReward with
                         {
                             ProgressMinutes = claimed ? localReward.RequiredMinutes : Math.Min(watched, localReward.RequiredMinutes),
-                            IsClaimed = claimed
+                            IsClaimed = claimed,
+                            IsRepeating = localReward.IsRepeating || (group["progressCriteria"]?["repeatableConfig"]?["repeatableTimes"]?.GetValue<int>() ?? 0) > 1
                         });
                     }
 

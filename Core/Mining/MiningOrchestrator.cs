@@ -14,6 +14,12 @@ namespace Core.Mining
     {
         private readonly DropClaimService _dropClaimService = new();
 
+        /// <summary>Optional: recognises finished Twitch open reward campaigns during the claim pass.</summary>
+        public RewardCampaignCompletion? RewardCampaignCompletion
+        {
+            init => _dropClaimService.RewardCampaignCompletion = value;
+        }
+
         /// <summary>How soon to re-check for a live campaign streamer while level farming only as a fallback.</summary>
         private static readonly TimeSpan KickCampaignRecheckWhileFarming = TimeSpan.FromMinutes(5);
 

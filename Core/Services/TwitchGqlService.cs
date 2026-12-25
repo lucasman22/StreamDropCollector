@@ -864,6 +864,42 @@ namespace Core.Services
             }
         }
 
+        /// <inheritdoc/>
+        public async Task<JsonObject?> QueryListedCampaignsAsync(CancellationToken ct = default)
+        {
+            try
+            {
+                if (!HasCredentials || !TryGetCachedHash("ViewerDropsDashboard", requireFresh: false, out string? hash))
+                {
+                    AppLogger.Debug("TwitchGql", "QueryListedCampaigns skipped - headers or hash not cached.");
+                    return null;
+                }
+
+                JsonArray payload =
+                [
+                    new JsonObject
+                    {
+                        ["operationName"] = "ViewerDropsDashboard",
+                        ["variables"] = new JsonObject { ["fetchRewardCampaigns"] = true },
+                        ["extensions"] = new JsonObject
+                        {
+                            ["persistedQuery"] = new JsonObject { ["version"] = 1, ["sha256Hash"] = hash }
+                        }
+                    }
+                ];
+
+                HttpResponseMessage response = await SendGqlAsync(payload, "QueryListedCampaigns", ct);
+                string jsonText = await response.Content.ReadAsStringAsync(ct);
+
+                return response.IsSuccessStatusCode ? (JsonNode.Parse(jsonText) as JsonArray)?[0] as JsonObject : null;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AppLogger.Warn("TwitchGql", $"QueryListedCampaigns failed: {ex.Message}");
+                return null;
+            }
+        }
+
         /// <summary>
         /// Queries <c>ViewerRewardDropInventory</c>, which carries the viewer's progress (watched minutes, claimed state)
         /// for reward campaigns. Never throws for Twitch-side failures; reward campaigns are optional extras and must not

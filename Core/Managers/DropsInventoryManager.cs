@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using Core.Services.Mining.Kick;
 using System.Windows.Input;
 using Core.Services.Mining;
+using Core.Services;
 using Core.Services.Mining.Twitch;
 using Core.Services.Twitch.Helix;
 using Core.Mining.Twitch;
@@ -340,7 +341,8 @@ namespace Core.Managers
         private readonly GeneralDropDiscoveryCache _kickGeneralDropCache = new();
         private ITwitchLiveChannelApi _twitchLiveChannelApi = null!;
         private IKickLiveChannelApi _kickLiveChannelApi = null!;
-        private readonly MiningOrchestrator _miningOrchestrator = new();
+        private readonly MiningOrchestrator _miningOrchestrator;
+        private readonly RewardCampaignCompletion _rewardCampaignCompletion;
         private readonly StreamHealthMonitor _streamHealthMonitor = new();
         private readonly WebViewUiRunner _webViewUiRunner = new();
         private KickStreamerSelector? _kickStreamerSelector;
@@ -365,6 +367,18 @@ namespace Core.Managers
         private const int KickDailyMaxClaimAttempts = 3;
         private System.Timers.Timer? _recheckTimer;
         private System.Timers.Timer? _rewardWindowTimer;
+        private System.Timers.Timer? _campaignEndTimer;
+
+        // Asks Twitch between the hourly full loads which campaigns it still offers.
+        private readonly System.Timers.Timer _listedCampaignsTimer = new(TimeSpan.FromMinutes(5).TotalMilliseconds);
+        private int _listedCampaignsChecking;
+
+        // Twitch campaigns missing from the last check. Only a second miss in a row removes one, as Twitch's answers are
+        // sometimes incomplete.
+        private HashSet<string> _unlistedCampaignIds = [];
+
+        // Campaigns that ended with a drop earned but not yet claimed: gone from the list, but given one more claim pass.
+        private readonly List<DropsCampaign> _endedWithReadyDrops = [];
         private readonly SemaphoreSlim _progressVerifyLock = new(1, 1);
         private int _progressVerifyScheduled;
 
@@ -449,6 +463,8 @@ namespace Core.Managers
         public DropsInventoryManager(AccountModel account)
         {
             Account = account;
+            _rewardCampaignCompletion = new RewardCampaignCompletion(account.Id, FinishedRewardsStore.Shared);
+            _miningOrchestrator = new MiningOrchestrator { RewardCampaignCompletion = _rewardCampaignCompletion };
             _campaignUpdater = new ActiveCampaignUpdater { GetUntrackedWarning = GetUntrackedWarning };
 
             UISettingsManager.Instance.MiningPriorityModeChanged += OnMiningPriorityModeChanged;
@@ -484,6 +500,10 @@ namespace Core.Managers
             _twitchMetadataTimer.Start();
 
             _twitchHelixService.SnapshotsChanged += OnTwitchHelixSnapshotsChanged;
+
+            _listedCampaignsTimer.Elapsed += (_, _) => _ = RemoveUnlistedTwitchCampaignsAsync();
+            _listedCampaignsTimer.AutoReset = true;
+            _listedCampaignsTimer.Start();
 
             RefreshMiningServices();
         }
@@ -750,6 +770,8 @@ namespace Core.Managers
 
                 _campaignUpdater.UpdateSelectionFlags(ActiveCampaigns, _selection);
             });
+
+            ScheduleCampaignEnd();
         }
         /// <summary>
         /// Handles the timer tick event to update live progress for active Twitch and Kick campaigns.
@@ -1172,7 +1194,7 @@ namespace Core.Managers
             RefreshMiningServices();
             // Open reward campaigns travel with the drops campaigns: they are mined and tracked through the same lists, and
             // the inventory page tells them apart by IsRewardCampaign.
-            List<DropsCampaign> allCampaigns = campaigns.ToList();
+            List<DropsCampaign> allCampaigns = [.. campaigns.Select(_rewardCampaignCompletion.Restore)];
 
             lock (_campaignSnapshotSync)
             {
@@ -1194,6 +1216,7 @@ namespace Core.Managers
             });
 
             ScheduleRewardWindowWake();
+            ScheduleCampaignEnd();
             SchedulePreloadTwitchGeneralDropDirectories();
             SchedulePreloadKickGeneralDropDirectories();
             ScheduleKickStreamerMetadataRefresh();
@@ -1304,6 +1327,8 @@ namespace Core.Managers
             _recheckTimer?.Dispose();
             _rewardWindowTimer?.Stop();
             _rewardWindowTimer?.Dispose();
+            _campaignEndTimer?.Dispose();
+            _listedCampaignsTimer.Dispose();
             _streamHealthMonitor.Dispose();
             _liveProgressTimer.Dispose();
             _progressVerifyTimer.Dispose();
@@ -1442,7 +1467,13 @@ namespace Core.Managers
 
                 // Immediately stop the live progress timer to prevent ticks during unstable state
                 _liveProgressTimer?.Stop();
-                List<DropsCampaign> campaignSnapshot = Application.Current.Dispatcher.Invoke(() => ActiveCampaigns.ToList());
+                List<DropsCampaign> campaignSnapshot = Application.Current.Dispatcher.Invoke(() =>
+                {
+                    RemoveCampaigns(HasEnded, "ended"); // the end timer can be late, e.g. after the PC slept
+                    List<DropsCampaign> snapshot = [.. ActiveCampaigns, .. _endedWithReadyDrops];
+                    _endedWithReadyDrops.Clear();
+                    return snapshot;
+                });
 
                 // Reset current selections and progress
                 TwitchChannelChanged?.Invoke(string.Empty);
@@ -1617,6 +1648,113 @@ namespace Core.Managers
         }
 
         private const double FailedStartRetryDelayMs = 5 * 60 * 1000;
+
+        private static bool HasEnded(DropsCampaign campaign) => campaign.EndsAt <= DateTimeOffset.Now;
+
+        /// <summary>
+        /// Removes campaigns that no longer earn anything from the inventory. Must run on the UI thread.
+        /// </summary>
+        /// <param name="shouldRemove">Picks the campaigns to remove.</param>
+        /// <param name="reason">Why they are removed, for the log.</param>
+        /// <returns><see langword="true"/> when mining must be re-evaluated: a removed campaign was being mined, or has an
+        /// earned drop left to claim.</returns>
+        private bool RemoveCampaigns(Func<DropsCampaign, bool> shouldRemove, string reason)
+        {
+            List<DropsCampaign> removed = [.. ActiveCampaigns.Where(shouldRemove)];
+            if (removed.Count == 0)
+                return false;
+
+            foreach (DropsCampaign campaign in removed)
+            {
+                AppLogger.Info("Miner", $"Campaign '{campaign.Name}' ({campaign.Id}) removed: {reason}.{(campaign.IsCurrentCampaign ? " It was being mined; switching." : string.Empty)}");
+                ActiveCampaigns.Remove(campaign);
+            }
+
+            // Otherwise a settings change would bring them back from the last load.
+            HashSet<string> removedIds = [.. removed.Select(c => c.Id)];
+            lock (_campaignSnapshotSync)
+                _lastKnownCampaigns = [.. _lastKnownCampaigns.Where(c => !removedIds.Contains(c.Id))];
+
+            List<DropsCampaign> ready = EffectiveAutoClaim ? [.. removed.Where(c => c.HasReadyToClaimRewards())] : [];
+            _endedWithReadyDrops.AddRange(ready);
+
+            return ready.Count > 0
+                || removed.Any(c => c.Id == _selection.CurrentTwitchCampaign?.Id || c.Id == _selection.CurrentKickCampaign?.Id);
+        }
+
+        /// <summary>
+        /// Wakes the miner when the next campaign ends, so it leaves the list at once and another one is mined.
+        /// </summary>
+        private void ScheduleCampaignEnd()
+        {
+            DateTimeOffset? next = Application.Current.Dispatcher.Invoke(() => ActiveCampaigns.Select(c => (DateTimeOffset?)c.EndsAt).Min());
+
+            _campaignEndTimer?.Dispose();
+            _campaignEndTimer = null;
+
+            if (next is not { } endsAt)
+                return;
+
+            // Campaigns can run for months, which is longer than a timer can wait; it then simply looks again.
+            double delayMs = Math.Clamp((endsAt - DateTimeOffset.Now).TotalMilliseconds + 1000, 1000, TimeSpan.FromDays(1).TotalMilliseconds);
+            System.Timers.Timer timer = new(delayMs) { AutoReset = false };
+            timer.Elapsed += (_, _) =>
+            {
+                RemoveCampaignsAndSwitch(HasEnded, "ended");
+                ScheduleCampaignEnd();
+            };
+
+            _campaignEndTimer = timer;
+            timer.Start();
+        }
+
+        /// <summary>
+        /// Removes campaigns from the inventory and moves on to another one if a removed campaign was being mined.
+        /// </summary>
+        private void RemoveCampaignsAndSwitch(Func<DropsCampaign, bool> shouldRemove, string reason)
+        {
+            if (Application.Current.Dispatcher.Invoke(() => RemoveCampaigns(shouldRemove, reason)) && !_isPaused)
+                _ = StartMiningStreams(true);
+        }
+
+        /// <summary>
+        /// Removes Twitch campaigns that Twitch no longer offers this account: ended early, taken down, or no longer linked.
+        /// </summary>
+        private async Task RemoveUnlistedTwitchCampaignsAsync()
+        {
+            if (_isPaused || TwitchWebView == null || _twitchGqlService is not { } gql || Interlocked.Exchange(ref _listedCampaignsChecking, 1) != 0)
+                return;
+
+            try
+            {
+                // Only campaigns known before asking are compared; a full load may replace the list meanwhile.
+                List<DropsCampaign> known = Application.Current.Dispatcher.Invoke(() => ActiveCampaigns.Where(c => c.Platform == Platform.Twitch).ToList());
+                if (known.Count == 0)
+                    return;
+
+                (IReadOnlySet<string>? drops, IReadOnlySet<string>? rewards) = TwitchDropsProvider.ReadListedCampaignIds(await gql.QueryListedCampaignsAsync());
+
+                // A list Twitch did not answer says nothing, so its campaigns count as listed.
+                HashSet<string> missing = [.. known
+                    .Where(c => (c.IsRewardCampaign ? rewards : drops)?.Contains(c.Id) == false)
+                    .Select(c => c.Id)];
+                HashSet<string> confirmed = [.. missing.Where(_unlistedCampaignIds.Contains)];
+                _unlistedCampaignIds = missing;
+
+                AppLogger.Debug("Miner", $"Twitch campaign check: known={known.Count} drops={drops?.Count.ToString() ?? "no answer"} rewards={rewards?.Count.ToString() ?? "no answer"} missing={missing.Count} confirmed={confirmed.Count}");
+
+                if (confirmed.Count > 0)
+                    RemoveCampaignsAndSwitch(c => c.Platform == Platform.Twitch && confirmed.Contains(c.Id), "Twitch no longer offers it");
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("Miner", $"Checking which campaigns Twitch still offers failed: {ex.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _listedCampaignsChecking, 0);
+            }
+        }
 
         /// <summary>
         /// Replaces the stream re-evaluation timer so <see cref="StartMiningStreams"/> runs again after <paramref name="delayMs"/>.
@@ -1935,6 +2073,7 @@ namespace Core.Managers
                     if (twitchProgress.TryGetValue(twitchCampaign.Id, out IReadOnlyList<DropsReward>? twitchRewards))
                     {
                         ClearTwitchCampaignUntracked(twitchCampaign.Id);
+                        _rewardCampaignCompletion.NoteReport(twitchCampaign, twitchRewards);
 
                         if (MiningProgressReconciler.TryReconcile(twitchCampaign, twitchRewards, _twitchProgress, out DropsCampaign updatedTwitch))
                             twitchChanged = ApplyReconciledCampaign(updatedTwitch, Platform.Twitch);
