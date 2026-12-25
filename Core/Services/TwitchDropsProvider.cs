@@ -421,7 +421,7 @@ namespace Core.Services
 
                     // Some groups need something first (Pokemon Evolutions: the earlier badge, equipped); without it Twitch
                     // counts no watch time for them.
-                    AppLogger.Info("RewardGroup", $"RULES '{campaign["name"]}' group={groupId} self={group["self"]?.ToJsonString() ?? "null"} fields=[{string.Join(", ", group.Select(p => p.Key))}]");
+                    AppLogger.Info("RewardGroup", $"RULES '{campaign["name"]}' group={groupId} self={group["self"]?.ToJsonString() ?? "null"} track={group["track"]?.ToJsonString() ?? "null"} lane={group["lane"]?.ToJsonString() ?? "null"} criteria={group["progressCriteria"]?.ToJsonString() ?? "null"}");
                     if ((group["self"] as JsonObject)?["hasPreconditionsMet"]?.GetValue<bool>() == false)
                         _lockedGroupIds.Add(groupId);
 
