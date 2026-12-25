@@ -565,6 +565,11 @@ namespace Core.Services
             string brand = campaign["brand"]?.GetValue<string>() ?? "";
             IReadOnlyList<string> categories = RewardCampaignCategories.Parse(summary);
 
+            // Twitch words these summaries differently per campaign, so the log shows what was made of this one.
+            AppLogger.Info("TwitchDrops", $"Reward campaign '{name}' ({id}) ends={endsAt:u} game={game?["displayName"]?.GetValue<string>() ?? "none"} categories=[{string.Join(", ", categories)}] " +
+                $"rewards=[{string.Join("; ", rewards.Select(r => $"{r.Name} {r.ProgressMinutes}/{r.RequiredMinutes}{(r.IsClaimed ? " done" : r.IsWaiting ? $" waiting until {r.AvailableAt?.ToLocalTime():ddd HH:mm}" : string.Empty)}"))}]" +
+                (categories.Count == 0 ? $" summary={summary?.ReplaceLineEndings(" / ")}" : string.Empty));
+
             return new DropsCampaign(
                 Id: id,
                 Name: name,
