@@ -17,6 +17,7 @@ namespace Core.Models
     /// <param name="IsEmote">true if the reward is a chat emote or a raffle entry, which has no use outside the platform; otherwise, false. Defaults to false.</param>
     /// <param name="AvailableAt">When set and in the future, watching earns nothing toward this reward until then (a daily
     /// reward that has already paid out for the current window); <see langword="null"/> otherwise.</param>
+    /// <param name="IsRepeating">true if the watch time has to be repeated over several windows, such as 20 minutes on three days; otherwise, false. Defaults to false.</param>
     public record DropsReward(
         string Id,
         string Name,
@@ -28,7 +29,8 @@ namespace Core.Models
         bool IsCurrentReward = false,
         bool IsBadge = false,
         bool IsEmote = false,
-        DateTimeOffset? AvailableAt = null)
+        DateTimeOffset? AvailableAt = null,
+        bool IsRepeating = false)
     {
         /// <summary>
         /// Gets a value indicating whether the reward has to wait for its next window before watching counts again.

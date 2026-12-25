@@ -51,23 +51,9 @@ namespace Core.Services
 
                     string campaignLabel = $"{campaignObj["name"]} ({campaignObj["id"]})";
 
-                    // Remove if status != "ACTIVE"
-                    if (!campaignObj.TryGetPropertyValue("status", out JsonNode? statusNode) ||
-                        statusNode?.GetValue<string>() != "ACTIVE")
+                    if (GetUnavailableReason(campaignObj) is { } reason)
                     {
-                        AppLogger.Debug("TwitchDrops", $"Filtered out '{campaignLabel}': status={statusNode}");
-                        return true;
-                    }
-
-                    // Remove if not connected (campaigns that link to Twitch itself, e.g. chat badges, need no external account)
-                    bool isConnected = campaignObj.TryGetPropertyValue("self", out JsonNode? selfNode)
-                        && selfNode is JsonObject selfObj
-                        && selfObj.TryGetPropertyValue("isAccountConnected", out JsonNode? connectedNode)
-                        && connectedNode?.GetValue<bool>() == true;
-
-                    if (!isConnected && !LinksToTwitchItself(campaignObj))
-                    {
-                        AppLogger.Debug("TwitchDrops", $"Filtered out '{campaignLabel}': self={selfNode?.ToJsonString() ?? "null"}");
+                        AppLogger.Debug("TwitchDrops", $"Filtered out '{campaignLabel}': {reason}");
                         return true; // Remove
                     }
 
@@ -293,14 +279,51 @@ namespace Core.Services
             }
             catch (Exception ex)
             {
+                // An empty list would read as "Twitch offers nothing" and wipe the inventory; the caller keeps the last list.
                 AppLogger.Error("TwitchDrops", "Fetching active campaigns failed.", ex);
-                return [];
+                throw;
             }
+        }
+
+        /// <summary>
+        /// Gets why Twitch would not credit watch time for a campaign on the dashboard, or <see langword="null"/> when it does:
+        /// it has to be active, and its game account linked (campaigns that link to Twitch itself, e.g. chat badges, need none).
+        /// </summary>
+        private static string? GetUnavailableReason(JsonObject campaign)
+        {
+            string? status = campaign["status"]?.GetValue<string>();
+            if (status != "ACTIVE")
+                return $"status={status ?? "null"}";
+
+            bool isConnected = (campaign["self"] as JsonObject)?["isAccountConnected"]?.GetValue<bool>() == true;
+            return isConnected || LinksToTwitchItself(campaign)
+                ? null
+                : $"self={campaign["self"]?.ToJsonString() ?? "null"}";
+        }
+
+        /// <summary>
+        /// Reads which campaigns a <c>ViewerDropsDashboard</c> response currently offers this account. Either set is
+        /// <see langword="null"/> when Twitch did not answer that field, which says nothing about its campaigns.
+        /// </summary>
+        public static (IReadOnlySet<string>? Drops, IReadOnlySet<string>? Rewards) ReadListedCampaignIds(JsonObject? dashboard)
+        {
+            JsonNode? data = dashboard?["data"];
+
+            return (
+                Ids((data?["currentUser"] as JsonObject)?["dropCampaigns"], c => GetUnavailableReason(c) == null),
+                Ids(data?["rewardCampaignsAvailableToUser"], _ => true));
+
+            static IReadOnlySet<string>? Ids(JsonNode? list, Func<JsonObject, bool> isOffered) => list is JsonArray campaigns
+                ? campaigns.OfType<JsonObject>().Where(isOffered).Select(c => c["id"]?.GetValue<string>()).OfType<string>().ToHashSet(StringComparer.Ordinal)
+                : null;
         }
 
         // Repeat counts per reward group id, learned once per session; they do not change while a campaign runs.
         private readonly Dictionary<string, int> _repeatTimesByGroupId = [];
         private bool _repeatRulesAttempted;
+
+        // Reward groups Twitch says this account does not meet the preconditions of.
+        private readonly HashSet<string> _lockedGroupIds = [];
 
         // The rewards inside each reward group's pool (e.g. the six GTA VI chain badges behind "GTA DVD Chest"), learned with the repeat counts.
         private readonly Dictionary<string, List<PoolReward>> _poolRewardsByGroupId = [];
@@ -342,7 +365,8 @@ namespace Core.Services
                         campaign,
                         inProgress.OfType<JsonObject>().FirstOrDefault(c => c["id"]?.GetValue<string>() == campaign["id"]?.GetValue<string>()),
                         _repeatTimesByGroupId,
-                        _poolRewardsByGroupId);
+                        _poolRewardsByGroupId,
+                        _lockedGroupIds);
 
                     if (parsed != null)
                         result.Add(parsed);
@@ -395,6 +419,12 @@ namespace Core.Services
                     if (groupId == null)
                         continue;
 
+                    // Some groups need something first (Pokemon Evolutions: the earlier badge, equipped); without it Twitch
+                    // counts no watch time for them.
+                    AppLogger.Info("RewardGroup", $"RULES '{campaign["name"]}' group={groupId} self={group["self"]?.ToJsonString() ?? "null"} fields=[{string.Join(", ", group.Select(p => p.Key))}]");
+                    if ((group["self"] as JsonObject)?["hasPreconditionsMet"]?.GetValue<bool>() == false)
+                        _lockedGroupIds.Add(groupId);
+
                     int times = group["progressCriteria"]?["repeatableConfig"]?["repeatableTimes"]?.GetValue<int>() ?? 0;
                     if (times > 1)
                         _repeatTimesByGroupId[groupId] = times;
@@ -422,7 +452,7 @@ namespace Core.Services
             AppLogger.Debug("TwitchDrops", $"Learned repeat rules for {_repeatTimesByGroupId.Count} and pool rewards for {_poolRewardsByGroupId.Count} reward group(s).");
         }
 
-        private static DropsCampaign? ParseRewardCampaign(JsonObject campaign, JsonObject? progress, IReadOnlyDictionary<string, int> learnedRepeatTimes, IReadOnlyDictionary<string, List<PoolReward>> learnedPools)
+        private static DropsCampaign? ParseRewardCampaign(JsonObject campaign, JsonObject? progress, IReadOnlyDictionary<string, int> learnedRepeatTimes, IReadOnlyDictionary<string, List<PoolReward>> learnedPools, IReadOnlySet<string> lockedGroupIds)
         {
             string id = campaign["id"]?.GetValue<string>() ?? "";
             string name = campaign["name"]?.GetValue<string>() ?? "Reward campaign";
@@ -462,6 +492,12 @@ namespace Core.Services
                 string groupId = group["id"]?.GetValue<string>() ?? "";
                 progressGroups.TryGetValue(groupId, out JsonObject? progressGroup);
                 JsonObject? self = progressGroup?["self"]?.AsObject();
+                if ((self?["hasPreconditionsMet"]?.GetValue<bool>() ?? !lockedGroupIds.Contains(groupId)) == false)
+                {
+                    AppLogger.Info("TwitchDrops", $"Reward campaign '{name}': group {groupId} needs something this account does not have yet; not listed.");
+                    continue;
+                }
+
                 JsonObject? repeat = progressGroup?["progressCriteria"]?["repeatableConfig"]?.AsObject();
 
                 JsonObject? reward = group["rewards"]?.AsArray().OfType<JsonObject>().FirstOrDefault();
@@ -502,7 +538,8 @@ namespace Core.Services
                             IsClaimed: itemClaimed,
                             AvailableAt: availableAt,
                             IsBadge: item.IsBadge,
-                            IsEmote: item.IsEmote));
+                            IsEmote: item.IsEmote,
+                            IsRepeating: true));
                     }
 
                     continue;
@@ -514,12 +551,13 @@ namespace Core.Services
                     ImageUrl: reward?["thumbnailImage"]?["image1xURL"]?.GetValue<string>() ?? reward?["bannerImage"]?["image1xURL"]?.GetValue<string>(),
                     RequiredMinutes: minutes,
                     ProgressMinutes: progressMinutes,
-                    IsClaimed: claimed));
+                    IsClaimed: claimed,
+                    IsRepeating: repeatTimes > 1));
             }
 
             if (rewards.Count == 0)
             {
-                AppLogger.Debug("TwitchDrops", $"Skipped reward campaign '{name}' ({id}): no watch-time rewards.");
+                AppLogger.Debug("TwitchDrops", $"Skipped reward campaign '{name}' ({id}): no watch-time rewards this account can earn.");
                 return null;
             }
 

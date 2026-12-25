@@ -71,6 +71,12 @@ namespace Core.Interfaces
         /// </summary>
         Task<JsonArray?> QueryAvailableRewardCampaignsAsync(CancellationToken ct = default);
         /// <summary>
+        /// Re-asks only for the dashboard (<c>ViewerDropsDashboard</c>), the list of campaigns Twitch offers right now, using
+        /// cached credentials and hash so the WebView is never navigated while a stream is mined. Returns
+        /// <see langword="null"/> when it is unavailable.
+        /// </summary>
+        Task<JsonObject?> QueryListedCampaignsAsync(CancellationToken ct = default);
+        /// <summary>
         /// Captures the per-campaign operations (such as <c>Gta6Collection</c>) the drops campaigns page sends for the
         /// given reward campaigns, replays them, and returns the campaign objects keyed by campaign id. They carry each
         /// reward group's repeat rules and the rewards inside its pools, even for campaigns the viewer has not started.

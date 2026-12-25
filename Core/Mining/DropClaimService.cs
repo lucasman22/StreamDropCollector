@@ -220,6 +220,9 @@ namespace Core.Mining
         /// <summary>Reward ids (<c>campaignId#rewardId</c>) a "ready to claim" notice was already sent for.</summary>
         private readonly HashSet<string> _notifiedRewardCampaignRewards = [];
 
+        /// <summary>Optional: recognises finished Twitch open reward campaigns.</summary>
+        public RewardCampaignCompletion? RewardCampaignCompletion { get; set; }
+
         /// <summary>
         /// Checks the open reward campaigns whose rewards look finished against Twitch's own reward inventory, then tells
         /// the user once per reward that it can be claimed on Twitch. No claim request is sent for these.
@@ -254,9 +257,22 @@ namespace Core.Mining
             {
                 if (!server.Campaigns.TryGetValue(campaign.Id, out IReadOnlyList<DropsReward>? serverRewards))
                 {
+                    if (RewardCampaignCompletion?.NoteAbsent(campaign) == true)
+                    {
+                        foreach (DropsReward reward in campaign.Rewards.Where(r => !r.IsClaimed))
+                        {
+                            markRewardClaimed(campaign.Id, reward.Id);
+                            toNotify.Add((campaign, reward));
+                        }
+
+                        continue;
+                    }
+
                     AppLogger.Debug("DropClaim", $"Twitch lists no reward progress for '{campaign.Name}' ({campaign.Id}); not announcing it as ready.");
                     continue;
                 }
+
+                RewardCampaignCompletion?.NoteReport(campaign, serverRewards);
 
                 bool serverProgressApplied = false;
                 foreach (DropsReward reward in campaign.Rewards.Where(r => !r.IsClaimed && r.ProgressMinutes >= r.RequiredMinutes))
