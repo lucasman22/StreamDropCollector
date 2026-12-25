@@ -109,7 +109,7 @@ namespace UI.Accounts
         /// Adds a new account for the platform and opens its login window.
         /// </summary>
         /// <returns><see langword="false"/> when no account was added because the user cancelled the high-account-count
-        /// warning or signed in to an account that is already in the list.</returns>
+        /// warning, closed the login window without signing in, or signed in to an account already in the list.</returns>
         public async Task<bool> AddAccountAsync(Platform platform)
         {
             if (Sessions.Count >= WarnAccountThreshold
@@ -132,6 +132,14 @@ namespace UI.Accounts
             Save();
 
             await session.LoginAsync();
+
+            // The login window was closed without signing in; an entry without a login would only idle and use data.
+            if (!await session.HasLoginAsync() && Sessions.Contains(session))
+            {
+                AppLogger.Info("Accounts", $"No login for {session.DisplayName}; the new account was not kept.");
+                DeleteAccount(session);
+                return false;
+            }
 
             if (session.IsConnected
                 && await session.GetUsernameAsync() is { } username
