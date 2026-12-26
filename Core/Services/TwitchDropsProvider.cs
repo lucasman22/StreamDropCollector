@@ -325,6 +325,9 @@ namespace Core.Services
         // Reward groups Twitch says this account does not meet the preconditions of.
         private readonly HashSet<string> _lockedGroupIds = [];
 
+        // Windows a group needs before it pays out, for groups that only do so after all of them.
+        private readonly Dictionary<string, int> _windowsToEarnByGroupId = [];
+
         // The rewards inside each reward group's pool (e.g. the six GTA VI chain badges behind "GTA DVD Chest"), learned with the repeat counts.
         private readonly Dictionary<string, List<PoolReward>> _poolRewardsByGroupId = [];
 
@@ -366,7 +369,8 @@ namespace Core.Services
                         inProgress.OfType<JsonObject>().FirstOrDefault(c => c["id"]?.GetValue<string>() == campaign["id"]?.GetValue<string>()),
                         _repeatTimesByGroupId,
                         _poolRewardsByGroupId,
-                        _lockedGroupIds);
+                        _lockedGroupIds,
+                        _windowsToEarnByGroupId);
 
                     if (parsed != null)
                         result.Add(parsed);
@@ -430,6 +434,8 @@ namespace Core.Services
                     if (times > 1)
                         _repeatTimesByGroupId[groupId] = times;
 
+                    _windowsToEarnByGroupId[groupId] = RewardCampaignPoolGrants.ReadWindowsToEarn(group);
+
                     List<PoolReward> pool = [];
                     foreach (JsonObject reward in (group["rewards"]?.AsArray() ?? []).OfType<JsonObject>())
                     {
@@ -470,7 +476,7 @@ namespace Core.Services
                 || (self["currentMinutesWatched"]?.GetValue<int>() ?? 0) < requiredMinutes * 2;
         }
 
-        private static DropsCampaign? ParseRewardCampaign(JsonObject campaign, JsonObject? progress, IReadOnlyDictionary<string, int> learnedRepeatTimes, IReadOnlyDictionary<string, List<PoolReward>> learnedPools, IReadOnlySet<string> lockedGroupIds)
+        private static DropsCampaign? ParseRewardCampaign(JsonObject campaign, JsonObject? progress, IReadOnlyDictionary<string, int> learnedRepeatTimes, IReadOnlyDictionary<string, List<PoolReward>> learnedPools, IReadOnlySet<string> lockedGroupIds, IReadOnlyDictionary<string, int> learnedWindows)
         {
             string id = campaign["id"]?.GetValue<string>() ?? "";
             string name = campaign["name"]?.GetValue<string>() ?? "Reward campaign";
@@ -544,13 +550,14 @@ namespace Core.Services
                 // A chest is a pool of the actual rewards (e.g. six chain badges); list those instead of the chest.
                 if (learnedPools.TryGetValue(groupId, out List<PoolReward>? pool) && pool.Count > 0)
                 {
+                    int windowsToEarn = Math.Max(RewardCampaignPoolGrants.ReadWindowsToEarn(progressGroup), learnedWindows.GetValueOrDefault(groupId, 1));
                     int grantCount = self?["grantCount"]?.GetValue<int>() ?? 0;
 
                     for (int index = 0; index < pool.Count; index++)
                     {
                         PoolReward item = pool[index];
                         (bool itemClaimed, int itemProgress, DateTimeOffset? availableAt) = RewardCampaignPoolGrants.Resolve(
-                            index, grantCount, watched, minutes, claimed, RewardCampaignPoolGrants.ReadWindowExpiry(self));
+                            index, grantCount, watched, minutes, claimed, RewardCampaignPoolGrants.ReadWindowExpiry(self), windowsToEarn);
 
                         rewards.Add(new DropsReward(
                             Id: $"{groupId}:{item.Id}",
@@ -562,7 +569,8 @@ namespace Core.Services
                             AvailableAt: availableAt,
                             IsBadge: item.IsBadge,
                             IsEmote: item.IsEmote,
-                            IsRepeating: true));
+                            IsRepeating: true,
+                            WindowsToEarn: windowsToEarn));
                     }
 
                     continue;
@@ -589,7 +597,7 @@ namespace Core.Services
             IReadOnlyList<string> categories = RewardCampaignCategories.Parse(summary);
 
             AppLogger.Info("TwitchDrops", $"Listed reward campaign '{name}' ({id}) game={game?["displayName"]?.GetValue<string>() ?? "none"} categories=[{string.Join(", ", categories)}] " +
-                $"rewards=[{string.Join("; ", rewards.Select(r => $"{r.Name} {r.ProgressMinutes}/{r.RequiredMinutes}{(r.IsClaimed ? " done" : r.IsWaiting ? $" waiting until {r.AvailableAt?.ToLocalTime():ddd HH:mm}" : string.Empty)}"))}]");
+                $"rewards=[{string.Join("; ", rewards.Select(r => $"{r.Name} {r.ProgressMinutes}/{r.RequiredMinutes} of {r.WindowsToEarn} window(s){(r.IsClaimed ? " done" : r.IsWaiting ? $" waiting until {r.AvailableAt?.ToLocalTime():ddd HH:mm}" : string.Empty)}"))}]");
 
             return new DropsCampaign(
                 Id: id,
