@@ -124,8 +124,8 @@ namespace Core.Models
     /// <param name="IsCurrentCampaign">true if this campaign is currently being mined; otherwise, false. Defaults to false.</param>
     /// <param name="NeedsAccountLink">true if the platform reported that this campaign needs a linked game account and the
     /// signed-in account has none, so mining it can never be claimed; otherwise, false. Defaults to false.</param>
-    /// <param name="IsRewardCampaign">true if this is a Twitch "open reward campaign" (a separate system from drops: it has no
-    /// channel list, is mined by watching a live channel in one of its participating categories, and is claimed manually on
+    /// <param name="IsRewardCampaign">true if this is a Twitch "open reward campaign" (a separate system from drops: it is
+    /// mined by watching the streamers its summary names, or else any live channel in one of its participating categories, and is claimed manually on
     /// Twitch); otherwise, false. Defaults to false.</param>
     /// <param name="ParticipatingCategories">The Twitch category names a reward campaign counts watch time in, read from the
     /// campaign's summary; <see langword="null"/> or empty when none are named. Only used for reward campaigns.</param>
@@ -161,9 +161,9 @@ namespace Core.Models
 
         /// <summary>
         /// Gets a value indicating whether the campaign has no channel list of its own, so any eligible live channel is watched:
-        /// general drops and open reward campaigns (whose eligibility is a set of categories instead).
+        /// general drops and open reward campaigns that name no streamer (whose eligibility is a set of categories instead).
         /// </summary>
-        public bool AcceptsAnyChannel => IsGeneralDrop || IsRewardCampaign;
+        public bool AcceptsAnyChannel => IsGeneralDrop || (IsRewardCampaign && ConnectUrls.Count == 0);
 
         /// <summary>
         /// Gets a value indicating whether every reward in the campaign has been claimed.

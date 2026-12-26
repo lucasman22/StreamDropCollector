@@ -18,8 +18,11 @@ namespace Core.Services.Mining.Twitch
                 return false;
 
             // A reward campaign counts watch time in the categories its summary names (and in its own game, when it has one).
+            // Without any category, the streamers it names decide alone.
             if (campaign.IsRewardCampaign)
-                return IsInRewardCampaignCategory(snapshot, campaign)
+                return (!campaign.AcceptsAnyChannel && string.IsNullOrWhiteSpace(campaign.GameId)
+                        && campaign.ParticipatingCategories is not { Count: > 0 } && string.IsNullOrWhiteSpace(campaign.CategoryHint))
+                    || IsInRewardCampaignCategory(snapshot, campaign)
                     || (!string.IsNullOrWhiteSpace(hintGameId) && string.Equals(hintGameId, snapshot.GameId, StringComparison.Ordinal));
 
             if (string.IsNullOrWhiteSpace(campaign.GameId) || string.IsNullOrWhiteSpace(snapshot.GameId))

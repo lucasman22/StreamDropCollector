@@ -34,8 +34,8 @@ namespace Core.Mining
             if (campaign.IsRewardCampaign && !UISettingsManager.Instance.MineRewardCampaigns)
                 return false;
 
-            // Without a game or a category list there is no telling where a reward campaign counts watch time.
-            if (campaign.IsRewardCampaign && string.IsNullOrWhiteSpace(campaign.GameId)
+            // Without a streamer, a game or a category list there is no telling where a reward campaign counts watch time.
+            if (campaign.IsRewardCampaign && campaign.AcceptsAnyChannel && string.IsNullOrWhiteSpace(campaign.GameId)
                 && campaign.ParticipatingCategories is not { Count: > 0 } && string.IsNullOrWhiteSpace(campaign.CategoryHint))
                 return false;
 
