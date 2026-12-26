@@ -76,7 +76,8 @@ namespace Core.Mining
                 {
                     ProgressMinutes = serverMinutes,
                     IsClaimed = serverClaimed,
-                    AvailableAt = serverReward.AvailableAt
+                    AvailableAt = serverReward.AvailableAt,
+                    WindowsDone = serverReward.WindowsDone
                 });
             }
 

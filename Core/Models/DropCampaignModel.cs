@@ -19,6 +19,7 @@ namespace Core.Models
     /// reward that has already paid out for the current window); <see langword="null"/> otherwise.</param>
     /// <param name="IsRepeating">true if the watch time has to be repeated over several windows, such as 20 minutes on three days; otherwise, false. Defaults to false.</param>
     /// <param name="WindowsToEarn">How many windows have to be completed before the reward is granted. Defaults to 1.</param>
+    /// <param name="WindowsDone">How many of those windows are completed so far. Defaults to 0.</param>
     public record DropsReward(
         string Id,
         string Name,
@@ -32,7 +33,8 @@ namespace Core.Models
         bool IsEmote = false,
         DateTimeOffset? AvailableAt = null,
         bool IsRepeating = false,
-        int WindowsToEarn = 1)
+        int WindowsToEarn = 1,
+        int WindowsDone = 0)
     {
         /// <summary>
         /// Gets a value indicating whether the reward has to wait for its next window before watching counts again.
@@ -50,8 +52,18 @@ namespace Core.Models
         public string TimeToCompleteText => IsClaimed
             ? "Done"
             : IsWaiting
-                ? DurationFormatter.FormatAvailableAt(AvailableAt!.Value)
+                ? WaitingText!
                 : DurationFormatter.FormatRemaining(RemainingMinutes);
+
+        /// <summary>
+        /// Gets why the reward is waiting and until when, with the days already done when it needs several of them; otherwise
+        /// <see langword="null"/>.
+        /// </summary>
+        public string? WaitingText => !IsWaiting
+            ? null
+            : WindowsToEarn > 1 && WindowsDone > 0
+                ? DurationFormatter.FormatAvailableAt(AvailableAt!.Value).Replace("Daily limit reached", $"{WindowsDone} of {WindowsToEarn} days done")
+                : DurationFormatter.FormatAvailableAt(AvailableAt!.Value);
     }
 
     /// <summary>
@@ -198,7 +210,7 @@ namespace Core.Models
         public string TimeToCompleteText => AllRewardsClaimed
             ? "Completed"
             : WaitingUntil is { } waitingUntil
-                ? DurationFormatter.FormatAvailableAt(waitingUntil)
+                ? Rewards.FirstOrDefault(r => r.AvailableAt == waitingUntil)?.WaitingText ?? DurationFormatter.FormatAvailableAt(waitingUntil)
                 : DurationFormatter.FormatRemaining(RemainingMinutes).Replace("left", "to complete");
 
         /// <summary>

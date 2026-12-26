@@ -2101,6 +2101,7 @@ namespace Core.Managers
 
                 IReadOnlyDictionary<string, IReadOnlyList<DropsReward>> twitchProgress = twitchServer.Campaigns;
                 bool twitchUntracked = false;
+                bool twitchFinished = false;
 
                 AppLogger.Debug(
                     "ProgressSync",
@@ -2117,7 +2118,10 @@ namespace Core.Managers
                         _rewardCampaignCompletion.NoteReport(twitchCampaign, twitchRewards);
 
                         if (MiningProgressReconciler.TryReconcile(twitchCampaign, twitchRewards, _twitchProgress, out DropsCampaign updatedTwitch))
+                        {
                             twitchChanged = ApplyReconciledCampaign(updatedTwitch, Platform.Twitch);
+                            twitchFinished = twitchChanged && updatedTwitch is { IsRewardCampaign: true, AllRewardsClaimed: true };
+                        }
                         else
                             AppLogger.Debug("ProgressSync", $"Twitch reconcile found no drift for campaignId={twitchCampaign.Id}.");
                     }
@@ -2152,7 +2156,7 @@ namespace Core.Managers
                     AppLogger.Debug("ProgressSync", "Verify DONE - no changes applied.");
 
                 // Move on to a campaign that does earn (or back to this one if it is all there is).
-                if (twitchUntracked)
+                if (twitchUntracked || twitchFinished)
                     _ = StartMiningStreams(true);
             }
             catch (Exception ex)
