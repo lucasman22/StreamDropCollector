@@ -63,5 +63,20 @@ namespace Core.Services
 
             return LoginState.Unknown;
         }
+
+        /// <summary>
+        /// Leaves the platform's homepage so it stops playing video while nobody is signed in.
+        /// </summary>
+        protected static async Task StopPageAsync(IWebViewHost host, Platform platform)
+        {
+            try
+            {
+                await host.NavigateToBlankAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("LoginValidate", $"Could not leave the {platform} page while signed out: {ex.Message}");
+            }
+        }
     }
 }

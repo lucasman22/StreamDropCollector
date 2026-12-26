@@ -42,7 +42,7 @@ namespace Core.Services
             if (!hasSession)
             {
                 AppLogger.Info("KickLogin", "Kick not logged in (no session cookie); kick.com is not loaded.");
-                await StopPageAsync(host);
+                await StopPageAsync(host, Platform.Kick);
                 UpdateStatus(ConnectionStatus.NotConnected);
                 return;
             }
@@ -53,7 +53,7 @@ namespace Core.Services
             {
                 AppLogger.Warn("KickLogin", $"Could not determine login state; keeping previous status ({previous}).");
                 if (previous == ConnectionStatus.NotConnected)
-                    await StopPageAsync(host);
+                    await StopPageAsync(host, Platform.Kick);
 
                 UpdateStatus(previous);
                 return;
@@ -63,24 +63,9 @@ namespace Core.Services
             AppLogger.Info("KickLogin", isLoggedIn ? "Kick connected." : "Kick not logged in.");
 
             if (!isLoggedIn)
-                await StopPageAsync(host);
+                await StopPageAsync(host, Platform.Kick);
 
             UpdateStatus(isLoggedIn ? ConnectionStatus.Connected : ConnectionStatus.NotConnected);
-        }
-
-        /// <summary>
-        /// Leaves kick.com so its homepage stops playing video while nobody is signed in.
-        /// </summary>
-        private static async Task StopPageAsync(IWebViewHost host)
-        {
-            try
-            {
-                await host.NavigateToBlankAsync();
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn("KickLogin", $"Could not leave kick.com while signed out: {ex.Message}");
-            }
         }
     }
 }
