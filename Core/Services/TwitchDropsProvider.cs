@@ -608,8 +608,9 @@ namespace Core.Services
             JsonObject? game = campaign["game"]?.AsObject();
             string brand = campaign["brand"]?.GetValue<string>() ?? "";
             IReadOnlyList<string> categories = RewardCampaignCategories.Parse(summary);
+            IReadOnlyList<string> streamerUrls = RewardCampaignStreamers.ParseUrls(summary);
 
-            AppLogger.Info("TwitchDrops", $"Listed reward campaign '{name}' ({id}) game={game?["displayName"]?.GetValue<string>() ?? "none"} categories=[{string.Join(", ", categories)}] " +
+            AppLogger.Info("TwitchDrops", $"Listed reward campaign '{name}' ({id}) game={game?["displayName"]?.GetValue<string>() ?? "none"} categories=[{string.Join(", ", categories)}] streamers=[{string.Join(", ", streamerUrls)}] " +
                 $"rewards=[{string.Join("; ", rewards.Select(r => $"{r.Name} {r.ProgressMinutes}/{r.RequiredMinutes} of {r.WindowsToEarn} window(s){(r.IsClaimed ? " done" : r.IsWaiting ? $" waiting until {r.AvailableAt?.ToLocalTime():ddd HH:mm}" : string.Empty)}"))}]");
 
             return new DropsCampaign(
@@ -623,7 +624,7 @@ namespace Core.Services
                 EndsAt: endsAt,
                 Rewards: rewards.AsReadOnly(),
                 Platform: Platform.Twitch,
-                ConnectUrls: [],
+                ConnectUrls: streamerUrls,
                 IsGeneralDrop: false,
                 IsRewardCampaign: true,
                 ParticipatingCategories: categories,

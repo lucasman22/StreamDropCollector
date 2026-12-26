@@ -198,7 +198,11 @@ namespace Core.Services.Mining.Twitch
         public async Task<bool> IsChannelEligibleAsync(string channelLogin, DropsCampaign campaign, CancellationToken ct = default)
         {
             LiveChannelSnapshot? snapshot = await _helixService.GetChannelAsync(channelLogin, ct).ConfigureAwait(false);
-            bool eligible = TwitchChannelEligibility.IsEligible(snapshot, campaign, await ResolveHintGameIdAsync(campaign, ct).ConfigureAwait(false));
+            
+            // A streamer in the right category still earns nothing when the campaign names other ones.
+            bool isNamed = !campaign.IsRewardCampaign || campaign.AcceptsAnyChannel
+                || EligibleStreamerParser.ParseChannelLogins(campaign).Contains(channelLogin, StringComparer.OrdinalIgnoreCase);
+            bool eligible = isNamed && TwitchChannelEligibility.IsEligible(snapshot, campaign, await ResolveHintGameIdAsync(campaign, ct).ConfigureAwait(false));
 
             AppLogger.Debug(
                 "TwitchMining",
@@ -268,7 +272,7 @@ namespace Core.Services.Mining.Twitch
                 return null;
             }
 
-            if (string.IsNullOrWhiteSpace(campaign.GameId))
+            if (!campaign.IsRewardCampaign && string.IsNullOrWhiteSpace(campaign.GameId))
             {
                 AppLogger.Warn("TwitchMining", $"SelectBestLiveLogin ABORT campaign='{campaign.Name}' - missing Twitch game id.");
                 return null;
@@ -293,6 +297,7 @@ namespace Core.Services.Mining.Twitch
             IEnumerable<string> ordered = LiveChannelSelector.BuildOrderedLogins(
                 logins,
                 preferredIsCampaignChannel ? preferredLogin : null);
+            string? hintGameId = await ResolveHintGameIdAsync(campaign, ct).ConfigureAwait(false);
             int liveCount = 0;
             int gameMatchCount = 0;
 
@@ -316,7 +321,7 @@ namespace Core.Services.Mining.Twitch
                 }
 
                 liveCount++;
-                if (!TwitchChannelEligibility.IsEligible(snapshot, campaign))
+                if (!TwitchChannelEligibility.IsEligible(snapshot, campaign, hintGameId))
                 {
                     AppLogger.Debug(
                         "TwitchMining",

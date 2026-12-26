@@ -1758,7 +1758,7 @@ namespace Core.Managers
                 HashSet<string> confirmed = [.. missing.Where(_unlistedCampaignIds.Contains)];
                 _unlistedCampaignIds = missing;
 
-                AppLogger.Debug("Miner", $"Twitch campaign check: known={known.Count} drops={drops?.Count.ToString() ?? "no answer"} rewards={rewards?.Count.ToString() ?? "no answer"} missing={missing.Count} confirmed={confirmed.Count}");
+                AppLogger.Info("Miner", $"Twitch campaign check: known={known.Count} drops={drops?.Count.ToString() ?? "no answer"} rewards={rewards?.Count.ToString() ?? "no answer"} missing={missing.Count} confirmed={confirmed.Count}");
 
                 if (confirmed.Count > 0)
                     RemoveCampaignsAndSwitch(c => c.Platform == Platform.Twitch && confirmed.Contains(c.Id), "Twitch no longer offers it");
