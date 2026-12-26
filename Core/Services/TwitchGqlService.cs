@@ -42,6 +42,11 @@ namespace Core.Services
         // "campaignId#rewardId" of every claim Twitch accepted this session.
         private readonly HashSet<string> _acceptedClaims = new(StringComparer.Ordinal);
         private readonly object _hashCacheSync = new();
+        // Times in a row the drops page sent no per-campaign operation for a reward campaign. Every attempt costs 10 seconds of
+        // a load, during which nothing is mined, so campaigns that keep having none are no longer asked for.
+        private readonly Dictionary<string, int> _rewardRulesMisses = new(StringComparer.Ordinal);
+        private const int RewardRulesMissLimit = 2;
+
         private readonly Dictionary<string, GqlHashCacheEntry> _gqlHashCache = new(StringComparer.OrdinalIgnoreCase);
         private static readonly TimeSpan _gqlHashCacheFreshnessThreshold = TimeSpan.FromHours(24);
 
@@ -987,7 +992,7 @@ namespace Core.Services
                 HashSet<string> covered = [];
                 foreach (string campaignId in campaignIds)
                 {
-                    if (covered.Contains(campaignId))
+                    if (covered.Contains(campaignId) || _rewardRulesMisses.GetValueOrDefault(campaignId) >= RewardRulesMissLimit)
                         continue;
 
                     string captured;
@@ -996,9 +1001,11 @@ namespace Core.Services
                         // The capture reloads whatever page is open, so be on the drops campaigns page first.
                         await _host.NavigateAsync($"https://www.twitch.tv/drops/campaigns?t={DateTimeOffset.Now.ToUnixTimeMilliseconds()}");
                         captured = await _host.CaptureGqlRequestBodyContainingAsyncWithRetry(campaignId, 10000, 1, ct: ct);
+                        _rewardRulesMisses.Remove(campaignId);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
+                        _rewardRulesMisses[campaignId] = _rewardRulesMisses.GetValueOrDefault(campaignId) + 1;
                         AppLogger.Debug("TwitchGql", $"QueryRewardCampaignRules: no per-campaign operation captured for {campaignId}. {ex.Message}");
                         continue;
                     }
