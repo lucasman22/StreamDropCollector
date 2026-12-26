@@ -18,6 +18,7 @@ namespace Core.Models
     /// <param name="AvailableAt">When set and in the future, watching earns nothing toward this reward until then (a daily
     /// reward that has already paid out for the current window); <see langword="null"/> otherwise.</param>
     /// <param name="IsRepeating">true if the watch time has to be repeated over several windows, such as 20 minutes on three days; otherwise, false. Defaults to false.</param>
+    /// <param name="WindowsToEarn">How many windows have to be completed before the reward is granted. Defaults to 1.</param>
     public record DropsReward(
         string Id,
         string Name,
@@ -30,7 +31,8 @@ namespace Core.Models
         bool IsBadge = false,
         bool IsEmote = false,
         DateTimeOffset? AvailableAt = null,
-        bool IsRepeating = false)
+        bool IsRepeating = false,
+        int WindowsToEarn = 1)
     {
         /// <summary>
         /// Gets a value indicating whether the reward has to wait for its next window before watching counts again.

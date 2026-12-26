@@ -250,7 +250,8 @@ namespace Core.Mining
                                 .ToList().FindIndex(r => r.Id == localReward.Id);
                             (bool poolClaimed, int poolProgress, DateTimeOffset? poolAvailableAt) = RewardCampaignPoolGrants.Resolve(
                                 Math.Max(0, index), self["grantCount"]?.GetValue<int>() ?? 0, watched, localReward.RequiredMinutes, claimed,
-                                RewardCampaignPoolGrants.ReadWindowExpiry(self));
+                                RewardCampaignPoolGrants.ReadWindowExpiry(self),
+                                Math.Max(localReward.WindowsToEarn, RewardCampaignPoolGrants.ReadWindowsToEarn(group)));
 
                             rewards.Add(localReward with { ProgressMinutes = poolProgress, IsClaimed = poolClaimed, AvailableAt = poolAvailableAt });
                             continue;
