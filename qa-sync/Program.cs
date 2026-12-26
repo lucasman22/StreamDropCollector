@@ -278,6 +278,50 @@ static class Program
         Check("counted far past the goal without a grant: left out", string.Join(",", list.SelectMany(c => c.Rewards).Select(r => r.Id)), "free,started,late");
         Check("categories read from the other wording", string.Join("|", list[0].ParticipatingCategories ?? []), "Just Chatting|Art|Pok\u00e9mon GO");
         Check("so it can be mined", list[0].HasProgressToMake(true), true);
+
+        DateTimeOffset tomorrow = DateTimeOffset.Now.AddHours(12);
+        JsonObject Days(int minutes, int grants) => new()
+        {
+            ["id"] = "ball", ["unlockRequirements"] = new JsonObject { ["minuteWatchedGoal"] = 20 },
+            ["rewards"] = new JsonArray(new JsonObject { ["name"] = "ball", ["pool"] = new JsonObject { ["rewards"] = new JsonArray(new JsonObject { ["id"] = "piplup", ["name"] = "Piplup" }) } }),
+            ["progressCriteria"] = new JsonObject
+            {
+                ["requirements"] = new JsonObject { ["minutesWatched"] = 20 },
+                ["repeatableConfig"] = new JsonObject { ["repeatableTimes"] = 3, ["shouldCompleteAllRepeatsToEarn"] = true }
+            },
+            ["self"] = new JsonObject
+            {
+                ["hasPreconditionsMet"] = true, ["status"] = "IN_PROGRESS", ["currentMinutesWatched"] = minutes, ["grantCount"] = grants,
+                ["currentWindow"] = new JsonObject { ["expiresAt"] = tomorrow.ToString("o") }
+            }
+        };
+        async Task<DropsReward> Piplup(int minutes, int grants)
+        {
+            JsonObject progress = new() { ["data"] = new JsonObject { ["currentUser"] = new JsonObject { ["inventory"] = new JsonObject
+                { ["viewerRewardDropCampaignsInProgress"] = new JsonArray(Reward("holiday", Days(minutes, grants))) } } } };
+            g.On = (n, _) => n switch
+            {
+                "QueryFullDropsDashboardAsync" => new JsonArray(inventory.DeepClone(), new JsonObject { ["data"] = new JsonObject
+                {
+                    ["currentUser"] = new JsonObject { ["id"] = "1", ["dropCampaigns"] = new JsonArray() },
+                    ["rewardCampaignsAvailableToUser"] = new JsonArray(Reward("holiday", Days(minutes, grants)))
+                } }),
+                "QueryRewardCampaignRulesAsync" => new JsonObject { ["holiday"] = Reward("holiday", Days(minutes, grants)) },
+                "QueryRewardCampaignProgressAsync" => progress,
+                _ => null
+            };
+            DropsCampaign loaded = (await new TwitchDropsProvider(gql).GetActiveCampaignsAsync(host)).Single();
+            TwitchServerProgress synced = await ServerProgressFetcher.FetchTwitchRewardCampaignProgressAsync(gql, [loaded]);
+            DropsReward a = loaded.Rewards.Single(), b = synced.Campaigns["holiday"].Single();
+            Check($"load and sync agree ({minutes} min, {grants} day(s))", (a.IsClaimed, a.ProgressMinutes, a.IsWaiting), (b.IsClaimed, b.ProgressMinutes, b.IsWaiting));
+            return a;
+        }
+        DropsReward day1 = await Piplup(20, 1);
+        Check("one of three days done: not claimed, waits for the next day", (day1.IsClaimed, day1.IsWaiting), (false, true));
+        DropsReward day2 = await Piplup(5, 1);
+        Check("second day running: mined", (day2.IsClaimed, day2.IsWaiting, day2.ProgressMinutes), (false, false, 5));
+        Check("three days done: claimed", (await Piplup(20, 3)).IsClaimed, true);
+        Check("a chest that pays per window is unchanged", RewardCampaignPoolGrants.Resolve(0, 1, 20, 20, false, tomorrow).Claimed, true);
     }
 
     [STAThread]
