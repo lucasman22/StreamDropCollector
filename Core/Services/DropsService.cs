@@ -25,6 +25,11 @@ namespace Core.Services
         ];
 
         /// <summary>
+        /// Gets the ids of every campaign Twitch offered during the last fetch, or <see langword="null"/> without one.
+        /// </summary>
+        public IReadOnlySet<string>? ListedTwitchCampaignIds => _twitchProvider?.ListedCampaignIds;
+
+        /// <summary>
         /// Asynchronously streams active drops campaigns from connected hosts, yielding each platform's
         /// results as soon as they are available rather than waiting for all platforms to finish.
         /// </summary>

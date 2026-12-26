@@ -282,6 +282,12 @@ namespace Core.Managers
         public event Action<string>? MinerStatusChanged;
 
         /// <summary>
+        /// Occurs when Twitch offers campaigns that the last load did not see, so the campaigns should be loaded again.
+        /// Raised on a background thread.
+        /// </summary>
+        public event Action? NewCampaignsListed;
+
+        /// <summary>
         /// Occurs when the Twitch channel being mined changes.
         /// </summary>
         /// <remarks>An empty string indicates that no Twitch channel is currently being mined.</remarks>
@@ -380,6 +386,10 @@ namespace Core.Managers
         // Twitch campaigns missing from the last check. Only a second miss in a row removes one, as Twitch's answers are
         // sometimes incomplete.
         private HashSet<string> _unlistedCampaignIds = [];
+
+        // Every Twitch campaign id seen since the last load, listed here or not; anything else is new. Null until a load
+        // succeeded. Guarded by _campaignSnapshotSync.
+        private HashSet<string>? _seenTwitchCampaignIds;
 
         // Campaigns that ended with a drop earned but not yet claimed: gone from the list, but given one more claim pass.
         private readonly List<DropsCampaign> _endedWithReadyDrops = [];
@@ -505,7 +515,7 @@ namespace Core.Managers
 
             _twitchHelixService.SnapshotsChanged += OnTwitchHelixSnapshotsChanged;
 
-            _listedCampaignsTimer.Elapsed += (_, _) => _ = RemoveUnlistedTwitchCampaignsAsync();
+            _listedCampaignsTimer.Elapsed += (_, _) => _ = CheckListedTwitchCampaignsAsync();
             _listedCampaignsTimer.AutoReset = true;
             _listedCampaignsTimer.Start();
 
@@ -1188,11 +1198,13 @@ namespace Core.Managers
         /// <param name="twitchGqlService">The Twitch GraphQL service used for Twitch-specific mining operations, or null if unavailable.</param>
         /// <param name="startMining">true to begin or refresh stream mining after updating campaigns; otherwise, false.</param>
         /// <param name="knownGames">Every game the platforms listed, including ones without an active campaign, offered in the game filter.</param>
+        /// <param name="listedTwitchCampaignIds">Every campaign Twitch offered during this load, including ones left out of <paramref name="campaigns"/>.</param>
         public void UpdateCampaigns(
             IEnumerable<DropsCampaign> campaigns,
             IGqlService? twitchGqlService,
             bool startMining = true,
-            IReadOnlyList<(Platform Platform, string Slug, string Name)>? knownGames = null)
+            IReadOnlyList<(Platform Platform, string Slug, string Name)>? knownGames = null,
+            IReadOnlySet<string>? listedTwitchCampaignIds = null)
         {
             _twitchGqlService = twitchGqlService;
             RefreshMiningServices();
@@ -1204,6 +1216,7 @@ namespace Core.Managers
             {
                 _lastKnownCampaigns = [.. allCampaigns];
                 _extraKnownGames = [.. knownGames ?? []];
+                _seenTwitchCampaignIds = listedTwitchCampaignIds == null ? null : new HashSet<string>(listedTwitchCampaignIds, StringComparer.Ordinal);
             }
 
             Application.Current.Dispatcher.Invoke(() =>
@@ -1723,9 +1736,10 @@ namespace Core.Managers
         }
 
         /// <summary>
-        /// Removes Twitch campaigns that Twitch no longer offers this account: ended early, taken down, or no longer linked.
+        /// Compares the inventory with what Twitch offers this account now: campaigns it no longer offers (ended early, taken
+        /// down, or no longer linked) are removed, and new ones ask for a load.
         /// </summary>
-        private async Task RemoveUnlistedTwitchCampaignsAsync()
+        private async Task CheckListedTwitchCampaignsAsync()
         {
             if (_isPaused || TwitchWebView == null || _twitchGqlService is not { } gql || Interlocked.Exchange(ref _listedCampaignsChecking, 1) != 0)
                 return;
@@ -1734,8 +1748,6 @@ namespace Core.Managers
             {
                 // Only campaigns known before asking are compared; a full load may replace the list meanwhile.
                 List<DropsCampaign> known = Application.Current.Dispatcher.Invoke(() => ActiveCampaigns.Where(c => c.Platform == Platform.Twitch).ToList());
-                if (known.Count == 0)
-                    return;
 
                 (IReadOnlySet<string>? drops, IReadOnlySet<string>? rewards) = TwitchDropsProvider.ReadListedCampaignIds(await gql.QueryListedCampaignsAsync());
 
@@ -1750,6 +1762,12 @@ namespace Core.Managers
 
                 if (confirmed.Count > 0)
                     RemoveCampaignsAndSwitch(c => c.Platform == Platform.Twitch && confirmed.Contains(c.Id), "Twitch no longer offers it");
+
+                if (NoteNewTwitchCampaigns([.. drops ?? new HashSet<string>(), .. rewards ?? new HashSet<string>()], confirmed) is { Count: > 0 } added && !_isPaused)
+                {
+                    AppLogger.Info("Miner", $"Twitch offers {added.Count} new campaign(s) ({string.Join(", ", added)}); loading campaigns.");
+                    NewCampaignsListed?.Invoke();
+                }
             }
             catch (Exception ex)
             {
@@ -1758,6 +1776,24 @@ namespace Core.Managers
             finally
             {
                 Interlocked.Exchange(ref _listedCampaignsChecking, 0);
+            }
+        }
+
+        /// <summary>
+        /// Remembers the campaigns Twitch offers and returns the ones not seen since the last load. Each is returned once, so
+        /// one that a load leaves out, or a load that fails, does not interrupt mining at every check.
+        /// </summary>
+        /// <param name="listed">The campaigns Twitch offers now.</param>
+        /// <param name="removed">Campaigns just removed; should Twitch offer one again, it is new.</param>
+        private List<string> NoteNewTwitchCampaigns(IReadOnlyCollection<string> listed, IReadOnlySet<string> removed)
+        {
+            lock (_campaignSnapshotSync)
+            {
+                if (_seenTwitchCampaignIds is not { } seen)
+                    return [];
+
+                seen.ExceptWith(removed);
+                return [.. listed.Where(seen.Add)];
             }
         }
 
