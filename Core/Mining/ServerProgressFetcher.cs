@@ -253,7 +253,7 @@ namespace Core.Mining
                                 RewardCampaignPoolGrants.ReadWindowExpiry(self),
                                 Math.Max(localReward.WindowsToEarn, RewardCampaignPoolGrants.ReadWindowsToEarn(group)));
 
-                            rewards.Add(localReward with { ProgressMinutes = poolProgress, IsClaimed = poolClaimed, AvailableAt = poolAvailableAt });
+                            rewards.Add(localReward with { ProgressMinutes = poolProgress, IsClaimed = poolClaimed, AvailableAt = poolAvailableAt, WindowsDone = self["grantCount"]?.GetValue<int>() ?? 0 });
                             continue;
                         }
 
@@ -270,12 +270,44 @@ namespace Core.Mining
 
                 LogRewardCampaignPresence(campaigns, result.Keys.ToHashSet(StringComparer.Ordinal));
 
+                // Not in progress means never counted, or finished: only the earned list tells.
+                foreach (DropsCampaign earned in await FindEarnedAsync(gql, [.. campaigns.Where(c => !result.ContainsKey(c.Id))], ct))
+                    result[earned.Id] = earned.Rewards;
+
                 return new TwitchServerProgress(true, result, new Dictionary<string, string?>());
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 AppLogger.Warn("ProgressSync", $"Twitch reward campaign progress fetch failed: {ex.Message}");
                 return TwitchServerProgress.Unavailable;
+            }
+        }
+
+        private static async Task<List<DropsCampaign>> FindEarnedAsync(IGqlService gql, List<DropsCampaign> absent, CancellationToken ct)
+        {
+            if (absent.Count == 0)
+                return [];
+
+            try
+            {
+                IReadOnlyList<JsonObject> entries = EarnedRewardCampaigns.ReadEntries(await gql.QueryInventoryProgressAsync(ct));
+                List<DropsCampaign> earned = [];
+                foreach (DropsCampaign campaign in absent)
+                {
+                    DropsCampaign marked = EarnedRewardCampaigns.MarkEarned(campaign, entries);
+                    if (ReferenceEquals(marked, campaign))
+                        continue;
+
+                    AppLogger.Info("RewardGroup", $"'{campaign.Name}' ({campaign.Id}) is on Twitch's earned list: {string.Join(", ", marked.Rewards.Where(r => r.IsClaimed).Select(r => r.Name))}.");
+                    earned.Add(marked);
+                }
+
+                return earned;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AppLogger.Warn("ProgressSync", $"Reading Twitch's earned rewards failed: {ex.Message}");
+                return [];
             }
         }
 

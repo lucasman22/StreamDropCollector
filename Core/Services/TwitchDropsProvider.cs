@@ -53,6 +53,10 @@ namespace Core.Services
                 // watching a channel in a participating category, and claimed manually on Twitch.
                 List<DropsCampaign> rewardCampaigns = await GetRewardCampaignsAsync(activeCampaigns, ct);
 
+                IReadOnlyList<JsonObject> earnedRewards = EarnedRewardCampaigns.ReadEntries(ongoingCampaigns);
+                EarnedRewardCampaigns.Log(rewardCampaigns, earnedRewards);
+                rewardCampaigns = [.. rewardCampaigns.Select(c => EarnedRewardCampaigns.MarkEarned(c, earnedRewards))];
+
                 campaigns?.RemoveAll(campaign =>
                 {
                     if (campaign is not JsonObject campaignObj)
@@ -583,7 +587,8 @@ namespace Core.Services
                             IsBadge: item.IsBadge,
                             IsEmote: item.IsEmote,
                             IsRepeating: true,
-                            WindowsToEarn: windowsToEarn));
+                            WindowsToEarn: windowsToEarn,
+                            WindowsDone: Math.Min(grantCount, windowsToEarn)));
                     }
 
                     continue;
