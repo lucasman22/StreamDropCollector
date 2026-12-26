@@ -21,6 +21,12 @@ namespace Core.Services
         /// </summary>
         public override Platform Platform => Platform.Twitch;
 
+        /// <summary>
+        /// Gets the ids of every campaign Twitch offered this account during the last load, including ones left out of the
+        /// result, or <see langword="null"/> before the first load.
+        /// </summary>
+        public IReadOnlySet<string>? ListedCampaignIds { get; private set; }
+
         public override async Task<IReadOnlyList<DropsCampaign>> GetActiveCampaignsAsync(IWebViewHost host, CancellationToken ct = default)
         {
             try
@@ -39,6 +45,9 @@ namespace Core.Services
                 gql.UserId = userId;
 
                 KnownGames = CollectKnownGames(activeCampaigns["data"]);
+
+                (IReadOnlySet<string>? listedDrops, IReadOnlySet<string>? listedRewards) = ReadListedCampaignIds(activeCampaigns);
+                ListedCampaignIds = new HashSet<string>([.. listedDrops ?? new HashSet<string>(), .. listedRewards ?? new HashSet<string>()], StringComparer.Ordinal);
 
                 // "Open reward campaigns" are a separate Twitch system with their own progress inventory; they are mined by
                 // watching a channel in a participating category, and claimed manually on Twitch.
@@ -310,8 +319,12 @@ namespace Core.Services
             JsonNode? data = dashboard?["data"];
 
             return (
-                Ids((data?["currentUser"] as JsonObject)?["dropCampaigns"], c => GetUnavailableReason(c) == null),
-                Ids(data?["rewardCampaignsAvailableToUser"], _ => true));
+                Ids((data?["currentUser"] as JsonObject)?["dropCampaigns"], c => GetUnavailableReason(c) == null && HasStarted(c["startAt"])),
+                Ids(data?["rewardCampaignsAvailableToUser"], c => HasStarted(c["startsAt"])));
+
+            // Twitch can list a campaign ahead of its start; it only counts from then on, so its start is noticed.
+            static bool HasStarted(JsonNode? startsAt) =>
+                !DateTimeOffset.TryParse(startsAt?.GetValue<string>(), out DateTimeOffset start) || start <= DateTimeOffset.Now;
 
             static IReadOnlySet<string>? Ids(JsonNode? list, Func<JsonObject, bool> isOffered) => list is JsonArray campaigns
                 ? campaigns.OfType<JsonObject>().Where(isOffered).Select(c => c["id"]?.GetValue<string>()).OfType<string>().ToHashSet(StringComparer.Ordinal)
