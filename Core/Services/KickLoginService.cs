@@ -23,9 +23,14 @@ namespace Core.Services
                 return;
             }
 
+            // Without a session cookie there is no login, so kick.com is not even opened: its homepage plays live video, which
+            // would keep streaming for as long as the account stays signed out.
+            bool hasSession = true;
+
             try
             {
                 await host.EnsureInitializedAsync();
+                hasSession = !string.IsNullOrEmpty(await host.GetCookieValueAsync("https://kick.com", "session_token"));
             }
             catch (Exception ex)
             {
@@ -34,11 +39,22 @@ namespace Core.Services
 
             UpdateStatus(ConnectionStatus.Validating);
 
+            if (!hasSession)
+            {
+                AppLogger.Info("KickLogin", "Kick not logged in (no session cookie); kick.com is not loaded.");
+                await StopPageAsync(host);
+                UpdateStatus(ConnectionStatus.NotConnected);
+                return;
+            }
+
             LoginState state = await NavigateAndGetLoginStateAsync(host, Platform.Kick, "https://kick.com/");
 
             if (state == LoginState.Unknown)
             {
                 AppLogger.Warn("KickLogin", $"Could not determine login state; keeping previous status ({previous}).");
+                if (previous == ConnectionStatus.NotConnected)
+                    await StopPageAsync(host);
+
                 UpdateStatus(previous);
                 return;
             }
@@ -46,7 +62,25 @@ namespace Core.Services
             bool isLoggedIn = state == LoginState.LoggedIn;
             AppLogger.Info("KickLogin", isLoggedIn ? "Kick connected." : "Kick not logged in.");
 
+            if (!isLoggedIn)
+                await StopPageAsync(host);
+
             UpdateStatus(isLoggedIn ? ConnectionStatus.Connected : ConnectionStatus.NotConnected);
+        }
+
+        /// <summary>
+        /// Leaves kick.com so its homepage stops playing video while nobody is signed in.
+        /// </summary>
+        private static async Task StopPageAsync(IWebViewHost host)
+        {
+            try
+            {
+                await host.NavigateToBlankAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("KickLogin", $"Could not leave kick.com while signed out: {ex.Message}");
+            }
         }
     }
 }
