@@ -783,7 +783,8 @@ namespace Core.Services
 
                         string rewardImage = benefit["imageAssetURL"]?.GetValue<string>() ?? "";
 
-                        if (requiredMinutes > 0)
+                        // A drop that also needs subscriptions is never earned by watching alone.
+                        if (requiredMinutes > 0 && requiredSubs == 0)
                             rewards.Add(new DropsReward(
                                 Id: dropId,
                                 Name: rewardName,
@@ -798,6 +799,13 @@ namespace Core.Services
                     }
                 }
             }
+
+            // Says why a listed campaign is or isn't mined; Twitch's wording alone ("Sub Reward") does not.
+            List<string> subDrops = [.. (timeBasedDrops ?? []).OfType<JsonObject>()
+                .Where(d => (d["requiredSubs"]?.GetValue<int>() ?? 0) > 0)
+                .Select(d => $"{d["name"]} minutes={d["requiredMinutesWatched"]} subs={d["requiredSubs"]}")];
+            if (subDrops.Count > 0)
+                AppLogger.Info("TwitchDrops", $"'{name}' ({id}): left out {subDrops.Count} of {timeBasedDrops!.Count} drop(s) that need subscriptions: {string.Join("; ", subDrops)}.");
 
             DropsCampaign dropCampaign = new DropsCampaign(
                 Id: id,
